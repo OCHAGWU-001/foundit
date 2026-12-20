@@ -27,3 +27,7 @@ Builder: **Isaac Ochagwu Ijachi** (@9JA360), Nigeria, solo. Pi Next Hackathon, d
 - [ ] Mainnet listing application
 - [ ] Demo video recorded/uploaded
 - [ ] Enter app on Hackathon page before 5 Jan 2027 23:59 PST
+
+## Pi Sign-In (web)
+
+Pi Sign-In is enabled in the Pi Developer Console (Production/Mainnet). The web app offers **Sign in with Pi (web)** using the official OAuth implicit flow with username scope only, CSRF state verification, and identity verification via `GET https://api.minepi.com/v2/me`. Registered redirect URI: `https://foundit-eight-lake.vercel.app/signin/callback.html`. Pi Browser SDK authentication (`username` + `payments`) and Pi payments remain available inside Pi Browser; the web sign-in flow is identity-only and never asks for a passphrase.

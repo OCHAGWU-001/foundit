@@ -25,3 +25,7 @@ Deploy: Vercel Hobby (`vercel.json` + serverless `api/` ready), subdomain must n
 
 ## Status
 Built 20 Dec 2026, tests passing. Code public at https://github.com/OCHAGWU-001/foundit. Live https://foundit-eight-lake.vercel.app (20 Dec 2026), not yet entered — next: Developer Portal app, sandbox payment test, Mainnet listing, demo video, submit before deadline.
+
+## Pi Sign-In (web)
+
+Pi Sign-In is enabled in the Pi Developer Console (Production/Mainnet). The web app offers **Sign in with Pi (web)** using the official OAuth implicit flow with username scope only, CSRF state verification, and identity verification via `GET https://api.minepi.com/v2/me`. Registered redirect URI: `https://foundit-eight-lake.vercel.app/signin/callback.html`. Pi Browser SDK authentication (`username` + `payments`) and Pi payments remain available inside Pi Browser; the web sign-in flow is identity-only and never asks for a passphrase.

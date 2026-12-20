@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pi Sign-In — FoundIt for Pi</title>
+<meta name="robots" content="noindex">
+<style>
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:linear-gradient(180deg,#f5efff,#fffaf0 420px);color:#2a1238;display:grid;place-items:center;min-height:100vh;padding:20px;box-sizing:border-box}
+.card{background:#fff;border:1px solid #eadff5;border-radius:20px;padding:28px;max-width:440px;width:100%;text-align:center;box-shadow:0 10px 30px rgba(42,18,56,.08)}
+h1{font-size:24px;margin:0 0 10px}p{color:#6b5b7a;line-height:1.5}
+.btn{display:inline-block;margin-top:16px;padding:12px 20px;border-radius:999px;border:2px solid #5b21b6;color:#5b21b6;font-weight:800;text-decoration:none}
+.username{font-size:22px;font-weight:900;color:#5b21b6}
+.error{color:#b91c1c;font-weight:700}
+</style>
+</head><body>
+<main class="card">
+  <h1>Pi Sign-In</h1>
+  <p id="status" role="status">Verifying your Pi sign-in…</p>
+  <p id="detail"></p>
+  <a class="btn" href="/">Back to FoundIt</a>
+</main>
+<script src="../pi-signin.js"></script>
+<script>
+(function () {
+  var status = document.getElementById('status');
+  var detail = document.getElementById('detail');
+  window.PiSignIn.handlePiSignInCallback()
+    .then(function (me) {
+      status.innerHTML = 'Welcome, Pioneer <span class="username">@' +
+        me.username.replace(/[<>&"']/g, '') + '</span> ✓';
+      detail.textContent = 'You are signed in with your Pi account on the web. ' +
+        'Pi payments still happen inside Pi Browser through the official Pi SDK.';
+    })
+    .catch(function (e) {
+      status.innerHTML = '<span class="error">Sign-in did not complete.</span>';
+      detail.textContent = e.message + ' We will never ask for your Pi passphrase, password or OTP.';
+    });
+})();
+</script>
+</body></html>

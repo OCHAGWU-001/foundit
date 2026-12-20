@@ -12,7 +12,9 @@
   <a class="brand" href="#top"><span class="logo">◎</span><span>FoundIt<small>for Pi</small></span></a>
   <nav><a href="#found">I found something</a><a href="#create">Create a tag</a><a href="#mytags">My tags</a><a href="#safety">Safety</a></nav>
   <button id="authBtn" class="btn small">Sign in with Pi</button>
+  <button id="piSignInBtn" class="btn small" title="Sign in with your Pi account on the web (outside Pi Browser)">Sign in with Pi (web)</button>
 </header>
+<p id="piSignInStatus" role="status" hidden style="text-align:center;margin:8px 16px 0"></p>
 <div id="modeBanner" class="banner">Demo mode outside Pi Browser — test the full flow. Real Pi sign-in & rewards activate inside Pi Browser.</div>
 <main id="top">
 <section class="hero">
@@ -86,5 +88,6 @@
 <dialog id="detailDialog"><button class="close" id="closeDetail" aria-label="Close">×</button><div id="detailBody"></div></dialog>
 <div id="toast" role="status"></div>
 <script src="logic.js"></script>
+<script src="pi-signin.js"></script>
 <script src="app.js"></script>
 </body></html>
