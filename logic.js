@@ -49,5 +49,11 @@
     return {code:tag.code,itemType:tag.itemType,status:tag.status,reward:tag.reward,
       message:'You found a tagged item. Message the owner privately — their name and contact details stay hidden.'};
   }
-  return {ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,publicTagView};
+  // Pi Testnet sandbox detection: staging/sandbox hostnames, localhost, or ?sandbox.
+  // Production hostnames contain none of these markers and stay sandbox:false.
+  function isSandboxHost(hostname, search){
+    const h=String(hostname||'').toLowerCase();
+    return h==='localhost'||h==='127.0.0.1'||h.includes('sandbox')||h.includes('staging')||new URLSearchParams(search||'').has('sandbox');
+  }
+  return {isSandboxHost,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,publicTagView};
 });

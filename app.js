@@ -83,7 +83,8 @@ $('#foundForm').addEventListener('submit',e=>{
 });
 
 // Pi SDK — real calls, graceful demo outside Pi Browser
-const sandbox = location.hostname==='localhost'||location.hostname==='127.0.0.1'||new URLSearchParams(location.search).has('sandbox');
+const sandbox = L.isSandboxHost(location.hostname, location.search);
+if(sandbox){document.title='[TESTNET] '+document.title;const b=document.createElement('div');b.textContent='🧪 Pi Testnet staging — free test Pi only, no real Pi moves here.';b.style.cssText='background:#7c3aed;color:#fff;text-align:center;padding:8px;font-weight:700';document.body.prepend(b);}
 async function initPi(){ if(window.Pi){ try{ await Pi.init({version:'2.0',sandbox}); }catch(e){ console.warn('Pi.init',e);} } }
 async function onIncompletePayment(payment){
   if(payment?.transaction?.txid){ await fetch('/api/payments/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentId:payment.identifier,txid:payment.transaction.txid})}).catch(()=>{}); }
