@@ -9,6 +9,30 @@ test('public client ID is configured (not a placeholder)', () => {
   assert.equal(PiSignIn.isPlaceholderClientId(''), true);
 });
 
+test('Testnet client ID is used on sandbox hosts only, Mainnet preserved', () => {
+  const { mainnetClientId, testnetClientId } = PiSignIn.config;
+  assert.match(mainnetClientId, /^[A-Za-z0-9_-]{20,}$/);
+  assert.match(testnetClientId, /^[A-Za-z0-9_-]{20,}$/);
+  assert.notEqual(testnetClientId, mainnetClientId);
+  // Sandbox / staging / localhost -> Testnet
+  assert.equal(PiSignIn.clientIdForHost('foundit-sandbox.vercel.app', ''), testnetClientId);
+  assert.equal(PiSignIn.clientIdForHost('foundit-git-staging-user.vercel.app', ''), testnetClientId);
+  assert.equal(PiSignIn.clientIdForHost('localhost', ''), testnetClientId);
+  assert.equal(PiSignIn.clientIdForHost('foundit-eight-lake.vercel.app', '?sandbox'), testnetClientId);
+  // Production -> Mainnet, unchanged
+  assert.equal(PiSignIn.clientIdForHost('foundit-eight-lake.vercel.app', ''), mainnetClientId);
+  assert.equal(PiSignIn.clientIdForHost('founditforpi1246.pinet.com', ''), mainnetClientId);
+  assert.equal(PiSignIn.config.clientId, mainnetClientId); // no host in tests = Mainnet
+  // Sandbox authorize URL carries the Testnet ID + sandbox redirect
+  const url = new URL(PiSignIn.buildAuthorizeUrl(
+    PiSignIn.resolveConfig('foundit-sandbox.vercel.app', ''),
+    'https://foundit-sandbox.vercel.app',
+    'abc123state'
+  ));
+  assert.equal(url.searchParams.get('client_id'), testnetClientId);
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://foundit-sandbox.vercel.app/signin/callback.html');
+});
+
 test('authorize URL follows the official implicit flow', () => {
   const url = new URL(PiSignIn.buildAuthorizeUrl(
     { ...PiSignIn.config, clientId: 'test-client' },
