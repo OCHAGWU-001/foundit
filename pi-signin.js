@@ -16,11 +16,9 @@
  *      GET https://api.minepi.com/v2/me with Authorization: Bearer <token>
  *      to get the verified username.
  *
- * SETUP STILL NEEDED (awaiting public client ID):
- *   In the Pi Developer Console for FoundIt for Pi: enable Pi Sign-In, register
- *   the redirect URI  https://<production-domain>/signin/callback.html
- *   exactly, then paste the public OAuth Client ID below. The client ID is
- *   public (implicit flow has no client secret) - never put any secret here.
+ * Pi Sign-In is enabled in the Pi Developer Console and the redirect URI
+ * is registered exactly. The client ID below is public (implicit flow
+ * has no client secret) - never put any secret here.
  */
 (function (root) {
   'use strict';
