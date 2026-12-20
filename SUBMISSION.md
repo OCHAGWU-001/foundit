@@ -1,0 +1,29 @@
+# Submission draft — FoundIt for Pi
+Builder: **Isaac Ochagwu Ijachi** (@9JA360), Nigeria, solo. Pi Next Hackathon, deadline 5 Jan 2027 23:59 PST.
+
+- **App name:** FoundIt for Pi (codename PiLost; trademark-safe)
+- **Category:** Utility / commerce-adjacent (everyday Pi spend + earn)
+- **One-liner:** QR tags that bring lost things home — private contact, safe handover, Pi reward.
+- **Description:** Owners create QR tags for bags, keys, pets and passport holders and escrow-fund a Pi reward. A finder anywhere on Earth scans (or types the code), messages the owner privately — no personal data is ever shown, coarse city only — arranges a safe public handover, and is paid in Pi on owner confirmation. Ransom demands are blocked by design: the reward is fixed before the tag activates.
+- **Why Pioneers / why now:** 60M+ KYC-verified Pioneers in 200+ countries are a living lost-and-found network no startup can copy. ~24M bags mishandled yearly (SITA). Every printed tag markets Pi in the physical world.
+- **Pi integration:** Pi authentication (username+payments), U2A escrow funding via createPayment with server approve/complete, A2U finder payout via Platform API, Pi-only, demo mode labelled outside Pi Browser.
+- **Safety:** relay-never-reveal, anti-extortion screening + report path, public-place handover, pause/revoke, fake-sticker warning, never asks passphrase/OTP.
+- **Repository:** https://github.com/OCHAGWU-001/foundit
+- **Live app (planned):** https://foundit.vercel.app — deploy pending; final URL confirmed here once live.
+
+## Demo video script (≤3 min)
+1. (0:00) Hook: bag left in taxi. "My name and number are NOT on this tag — watch it come home."
+2. (0:20) Create tag, fund 3 Pi reward in Pi Browser, print QR, attach to bag.
+3. (0:50) Finder scans QR in another city → private message form, city only → owner notified, no personal data either way.
+4. (1:30) Ransom attempt demo: message blocked. "Reward was fixed before the tag went live."
+5. (1:50) Safe handover at staff desk → owner confirms → finder paid in Pi on screen.
+6. (2:30) Close: "60 million Pioneers. Every tag a billboard. Lost it? A Pioneer finds it. FoundIt for Pi — by Isaac Ochagwu Ijachi."
+
+## Checklist before submit
+- [x] GitHub repo public, README renders — https://github.com/OCHAGWU-001/foundit
+- [ ] Deploy live (subdomain not starting with pi), mobile verified, real screenshots
+- [ ] Developer Portal app + validation-key.txt, PI_API_KEY/ADMIN_SECRET in hosting env
+- [ ] Sandbox U2A payment test, then small real Mainnet payment
+- [ ] Mainnet listing application
+- [ ] Demo video recorded/uploaded
+- [ ] Enter app on Hackathon page before 5 Jan 2027 23:59 PST

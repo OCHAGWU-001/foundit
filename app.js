@@ -1,0 +1,142 @@
+const L = window.FoundItLogic;
+const $ = s => document.querySelector(s);
+const seed = [
+ {id:'demo-1',demo:true,code:'FI-DEMO42',itemType:'Backpack',label:'Blue travel backpack (demo)',reward:3,status:'active',created:'2026-12-20'},
+ {id:'demo-2',demo:true,code:'FI-PET777',itemType:'Pet',label:'Dog collar tag (demo)',reward:5,status:'active',created:'2026-12-20'},
+ {id:'demo-3',demo:true,code:'FI-KEY123',itemType:'Keys',label:'House keys (demo)',reward:2,status:'paused',created:'2026-12-20'}
+];
+let tags = JSON.parse(localStorage.getItem('fi_tags')||'null') || seed;
+let user = JSON.parse(localStorage.getItem('fi_user')||'null');
+let accessToken = null;
+const save=()=>localStorage.setItem('fi_tags',JSON.stringify(tags));
+function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),3600);}
+function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function tagUrl(code){return location.origin+location.pathname+'?tag='+encodeURIComponent(code)+'#found';}
+function drawQr(el,text,size){
+  el.innerHTML='';
+  if(window.QRCode){ new QRCode(el,{text,width:size||160,height:size||160,correctLevel:QRCode.CorrectLevel.M}); }
+  else { el.innerHTML='<div class="qrFallback">'+esc(text)+'<br><small>QR library offline — code entry still works</small></div>'; }
+}
+function render(){
+  $('#tagGrid').innerHTML=tags.map(t=>`<article class="card">
+    <div><span class="pill">${esc(t.itemType)}</span> ${t.demo?'<span class="pill demo">DEMO</span>':''} <span class="pill">${esc(t.status)}</span></div>
+    <h3>${esc(t.label)}</h3><div class="meta">Code <strong>${esc(t.code)}</strong><br>Reward <strong>${t.reward} Pi</strong> (fixed, escrow-funded)</div>
+    <div class="qrBox" id="qr-${t.id}"></div>
+    <div class="cardFoot"><button class="btn small" data-open="${t.id}">Manage</button>
+    <button class="btn small ghost" data-print="${t.id}">Print tag</button></div></article>`).join('');
+  $('#empty').hidden=tags.length>0;
+  tags.forEach(t=>drawQr(document.getElementById('qr-'+t.id),tagUrl(t.code),140));
+  document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openTag(b.dataset.open));
+  document.querySelectorAll('[data-print]').forEach(b=>b.onclick=()=>printTag(b.dataset.print));
+  renderProfile();
+}
+function renderProfile(){
+  const returned=tags.filter(t=>t.status==='rewarded').length;
+  $('#profileBox').innerHTML=user?`<p><strong>@${esc(user.username)}</strong> · KYC-verified Pioneer</p><p class="muted">${tags.length} tags · ${returned} items returned & rewarded. Trust grows with every honest handover.</p>`
+  :`<p class="muted">Sign in with Pi inside Pi Browser to own tags and claim rewards. Finders can message without an account. We will NEVER ask your passphrase, OTP or password.</p>`;
+}
+function printTag(id){
+  const t=tags.find(x=>x.id===id); if(!t)return;
+  const w=window.open('','_blank');
+  w.document.write(`<html><head><title>FoundIt tag ${esc(t.code)}</title></head><body style="font-family:sans-serif;text-align:center;padding:30px">
+  <h2>◎ FoundIt for Pi</h2><p>Found this ${esc(t.itemType.toLowerCase())}? Scan to contact the owner privately.<br>Reward in Pi. No personal data on this tag.</p>
+  <div id="q" style="display:inline-block"></div><h3>${esc(t.code)}</h3><p>${esc(tagUrl(t.code))}</p>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"><\/script>
+  <script>new QRCode(document.getElementById('q'),{text:${JSON.stringify(tagUrl(t.code))},width:220,height:220});setTimeout(()=>window.print(),600);<\/script></body></html>`);
+  w.document.close();
+}
+function openTag(id){
+  const t=tags.find(x=>x.id===id); if(!t)return;
+  const pub=L.publicTagView(t);
+  $('#detailBody').innerHTML=`<span class="pill">${esc(t.itemType)}</span> ${t.demo?'<span class="pill demo">DEMO</span>':''}
+  <h2>${esc(t.label)}</h2>
+  <p class="meta">Code <strong>${esc(t.code)}</strong> · Status <strong>${esc(t.status)}</strong><br>Reward <strong>${t.reward} Pi</strong> fixed & escrow-funded</p>
+  <div class="proof">What finder sees: “${esc(pub.message)}”<br>Item: ${esc(pub.itemType)} · Reward ${pub.reward} Pi — nothing personal.</div>
+  ${t.foundReport?`<p class="proof">📍 Found report: ${esc(t.foundReport.city)} — “${esc(t.foundReport.message)}”<br>Handover: ${esc(t.foundReport.handover)}</p>`:''}
+  <div id="detailActions" style="display:grid;gap:10px;margin-top:14px"></div>`;
+  const a=$('#detailActions');
+  const btn=(label,fn,primary)=>{const b=document.createElement('button');b.className='btn wide'+(primary?' primary':'');b.textContent=label;b.onclick=fn;a.appendChild(b);};
+  if(t.status==='active') btn('Pause tag',()=>{t.status='paused';save();render();openTag(id);toast('Tag paused');});
+  if(t.status==='paused') btn('Reactivate tag',()=>{t.status='active';save();render();openTag(id);toast('Tag active ✓');},true);
+  if(t.status==='found') btn('Arrange safe handover',()=>{t.status='handover';save();render();openTag(id);toast('Handover arranged — public place only');},true);
+  if(t.status==='handover') btn('Confirm item returned & release reward',async()=>{await payout(t);t.status='rewarded';save();render();openTag(id);toast('Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)');},true);
+  if(!['rewarded','revoked'].includes(t.status)) btn('Revoke tag',()=>{t.status='revoked';save();render();openTag(id);toast('Tag revoked');});
+  $('#detailDialog').showModal();
+}
+$('#closeDetail').onclick=()=>$('#detailDialog').close();
+
+// Finder flow
+$('#foundForm').addEventListener('submit',e=>{
+  e.preventDefault();
+  const r=Object.fromEntries(new FormData(e.target).entries());
+  r.code=L.normaliseCode(r.code);
+  const v=L.validateFoundReport(r);
+  if(!v.ok){$('#foundMsg').textContent=v.errors.join(' ');return;}
+  const t=tags.find(x=>x.code===r.code);
+  if(t && t.status==='revoked'){$('#foundMsg').textContent='This tag was revoked by its owner. Please hand the item to police / lost-property office.';return;}
+  if(t && t.status==='paused'){$('#foundMsg').textContent='This tag is paused. Please hand the item to police / lost-property office.';return;}
+  if(t){ t.foundReport={city:r.city,message:r.message,handover:r.handover,at:new Date().toISOString()}; if(t.status==='active')t.status='found'; save(); render(); }
+  $('#foundMsg').textContent='';
+  $('#foundResult').innerHTML=`<div class="proof" style="margin-top:14px">✅ Private message sent to the owner of <strong>${esc(r.code)}</strong>. They see only your city (${esc(r.city)}) and message — never your exact location or contact details. Keep the item safe, meet only at a public desk, and claim your Pi reward after handover by signing in with Pi.${t?'':' (Demo: code not in local tags — on Mainnet this relays to the registered owner.)'}</div>`;
+  toast('Owner contacted privately ✓ Hero move.');
+  e.target.reset();
+});
+
+// Pi SDK — real calls, graceful demo outside Pi Browser
+const sandbox = location.hostname==='localhost'||location.hostname==='127.0.0.1'||new URLSearchParams(location.search).has('sandbox');
+async function initPi(){ if(window.Pi){ try{ await Pi.init({version:'2.0',sandbox}); }catch(e){ console.warn('Pi.init',e);} } }
+async function onIncompletePayment(payment){
+  if(payment?.transaction?.txid){ await fetch('/api/payments/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentId:payment.identifier,txid:payment.transaction.txid})}).catch(()=>{}); }
+}
+async function signIn(){
+  if(!window.Pi) return toast('Open inside Pi Browser for real Pi sign-in. Demo mode active.');
+  try{
+    const auth=await Pi.authenticate(['username','payments'],onIncompletePayment);
+    accessToken=auth.accessToken;
+    const res=await fetch('/api/verify',{method:'POST',headers:{Authorization:`Bearer ${accessToken}`}});
+    const data=res.ok?await res.json():null;
+    user={username:data?.username||auth.user.username,uid:data?.uid||auth.user.uid};
+    localStorage.setItem('fi_user',JSON.stringify(user));
+    $('#authBtn').textContent='@'+user.username; $('#modeBanner').textContent='Signed in with Pi ✓ Real Pi rewards enabled in Pi Browser.';
+    renderProfile(); toast('Welcome, Pioneer @'+user.username);
+  }catch(e){ toast('Pi sign-in unavailable here — demo mode. Open in Pi Browser.'); }
+}
+$('#authBtn').onclick=signIn;
+function fundReward(t){
+  const amount=L.fundingAmount(t.reward);
+  if(!window.Pi||!accessToken){ toast(`Demo escrow simulated: ${amount} Pi (reward + 5% fee). Real funding in Pi Browser.`); return Promise.resolve(true); }
+  return new Promise((resolve)=>{
+    Pi.createPayment({amount,memo:`FoundIt reward escrow ${t.code}`.slice(0,120),metadata:{tagCode:t.code,kind:'reward_escrow'}},{
+      onReadyForServerApproval: async paymentId=>{ await fetch('/api/payments/approve',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${accessToken}`},body:JSON.stringify({paymentId})}); },
+      onReadyForServerCompletion: async (paymentId,txid)=>{ await fetch('/api/payments/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentId,txid})}); resolve(true); },
+      onCancel:()=>{toast('Payment cancelled — tag not funded.');resolve(false);},
+      onError:(e)=>{console.error(e);toast('Payment error. Tag saved unfunded.');resolve(false);}
+    });
+  });
+}
+async function payout(t){
+  try{ await fetch('/api/payments/payout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tagCode:t.code,amount:t.reward,uid:t.finderUid||null})}); }catch(e){}
+}
+const form=$('#tagForm');
+$('#itemTypeInput').innerHTML=L.ITEM_TYPES.map(v=>`<option>${esc(v)}</option>`).join('');
+function fundingNote(){const r=Number(form.reward.value||0);$('#fundingNote').textContent=r?`Escrow total: ${L.fundingAmount(r)} Pi (${r} Pi reward + 5% fee). Held until owner-confirmed return. Pi-only.`:'';}
+form.reward.addEventListener('input',fundingNote);
+form.addEventListener('submit',async e=>{
+  e.preventDefault();
+  const t=Object.fromEntries(new FormData(form).entries()); t.reward=Number(t.reward);
+  const v=L.validateTag(t);
+  if(!v.ok){$('#formMsg').textContent=v.errors.join(' ');return;}
+  t.id='t-'+Date.now(); t.code=L.makeTagCode(); t.status='active'; t.demo=!accessToken; t.created=new Date().toISOString().slice(0,10);
+  const funded=await fundReward(t);
+  if(!funded){$('#formMsg').textContent='Funding not completed.';return;}
+  tags.unshift(t); save(); render(); form.reset(); fundingNote();
+  $('#formMsg').textContent=`Tag ${t.code} created 🎉 Print the QR below and attach it.`;
+  toast('Tag created ◎ Print & attach');
+  document.querySelector('#mytags').scrollIntoView({behavior:'smooth'});
+});
+// Deep link from scanned QR: ?tag=FI-XXXXXX
+const pre=new URLSearchParams(location.search).get('tag');
+if(pre){ document.querySelector('#foundForm [name=code]').value=L.normaliseCode(pre); }
+drawQr($('#heroQr'),tagUrl('FI-DEMO42'),150);
+if(user)$('#authBtn').textContent='@'+user.username;
+render(); fundingNote(); initPi();

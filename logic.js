@@ -1,0 +1,53 @@
+(function (root, factory) {
+  const api = factory();
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  root.FoundItLogic = api;
+})(typeof self !== 'undefined' ? self : this, function () {
+  const ITEM_TYPES = ['Bag / luggage','Keys','Pet','Passport holder','Phone','Wallet / purse','Backpack','Instrument','Other'];
+  const FEE_RATE = 0.05;
+  // Ransom / extortion / scam screening for finder messages
+  const RANSOM = ['ransom','pay me more','send money first','wire transfer','gift card','seed phrase','passphrase','password','otp','bank transfer','western union','pay or','or else','threat'];
+  function clean(s){return String(s||'').trim();}
+  function makeTagCode(rand){
+    const chars='ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let out='FI-';
+    const r = rand || Math.random;
+    for(let i=0;i<6;i++) out+=chars[Math.floor(r()*chars.length)%chars.length];
+    return out;
+  }
+  function normaliseCode(s){ return clean(s).toUpperCase().replace(/\s+/g,''); }
+  function isValidCode(s){ return /^FI-[A-Z0-9]{6}$/.test(normaliseCode(s)); }
+  function screenMessage(text){
+    const t=clean(text).toLowerCase();
+    const hit=RANSOM.find(w=>t.includes(w));
+    return hit?{ok:false,reason:`Blocked: message looks like ransom/scam ("${hit}"). Rewards are fixed in advance — never demand extra payment.`}:{ok:true};
+  }
+  function validateTag(t){
+    const errors=[];
+    if(!ITEM_TYPES.includes(t.itemType)) errors.push('Choose an item type.');
+    if(clean(t.label).length<3) errors.push('Give the tag a short private label (only you see it).');
+    if(clean(t.label).length>60) errors.push('Label too long (60 max).');
+    const reward=Number(t.reward);
+    if(!Number.isFinite(reward)||reward<0.1||reward>1000) errors.push('Reward must be between 0.1 and 1000 Pi.');
+    // Privacy guard: label must not contain phone/email/address-like data
+    if(/@|\+?\d[\d\s-]{7,}\d/.test(clean(t.label))) errors.push('Do not put phone/email in the label — contact stays private by design.');
+    return {ok:errors.length===0,errors};
+  }
+  function validateFoundReport(r){
+    const errors=[];
+    if(!isValidCode(r.code)) errors.push('Enter a valid tag code like FI-ABC234.');
+    if(clean(r.city).length<2) errors.push('City (coarse location only) is required.');
+    if(clean(r.city).length>60) errors.push('City only — no street address, for your safety.');
+    if(clean(r.message).length<10) errors.push('Tell the owner briefly where/how you found it (10+ characters).');
+    const s=screenMessage(r.message); if(!s.ok) errors.push(s.reason);
+    return {ok:errors.length===0,errors};
+  }
+  function fundingAmount(reward){const r=Number(reward);return Math.round((r+r*FEE_RATE)*10000)/10000;}
+  // tag lifecycle: active -> found -> handover -> returned -> rewarded ; active<->paused ; any->revoked
+  const TRANSITIONS={active:['found','paused','revoked'],paused:['active','revoked'],found:['handover','active','revoked'],handover:['returned','found'],returned:['rewarded'],rewarded:[],revoked:[]};
+  function canTransition(from,to){return (TRANSITIONS[from]||[]).includes(to);}
+  function publicTagView(tag){ // what a finder may see — no personal data ever
+    return {code:tag.code,itemType:tag.itemType,status:tag.status,reward:tag.reward,
+      message:'You found a tagged item. Message the owner privately — their name and contact details stay hidden.'};
+  }
+  return {ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,publicTagView};
+});

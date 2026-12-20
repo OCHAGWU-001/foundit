@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FoundIt for Pi — Lost it? A Pioneer finds it.</title>
+<meta name="description" content="QR tags for bags, keys and pets. Finder anywhere scans, owner is contacted privately, finder rewarded in Pi. No personal data on the tag.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='34' fill='none' stroke='%230f766e' stroke-width='12'/><circle cx='50' cy='50' r='10' fill='%23f59e0b'/></svg>">
+<link rel="stylesheet" href="styles.css">
+<script src="https://sdk.minepi.com/pi-sdk.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head><body>
+<header class="topbar">
+  <a class="brand" href="#top"><span class="logo">◎</span><span>FoundIt<small>for Pi</small></span></a>
+  <nav><a href="#found">I found something</a><a href="#create">Create a tag</a><a href="#mytags">My tags</a><a href="#safety">Safety</a></nav>
+  <button id="authBtn" class="btn small">Sign in with Pi</button>
+</header>
+<div id="modeBanner" class="banner">Demo mode outside Pi Browser — test the full flow. Real Pi sign-in & rewards activate inside Pi Browser.</div>
+<main id="top">
+<section class="hero">
+  <div>
+    <p class="eyebrow">🌍 60M+ Pioneers · every airport, taxi & street</p>
+    <h1>Lost it? A Pioneer finds it.</h1>
+    <p class="lead">Put a QR tag on your bag, keys or pet. Whoever finds it scans, messages you <strong>privately</strong> — no name, no phone, no address on the tag — and earns a Pi reward you fixed in advance.</p>
+    <div class="heroActions"><a class="btn primary" href="#create">Create my tag</a><a class="btn ghost" href="#found">I found an item</a></div>
+    <div class="stats"><div><strong>0</strong><span>personal data on tag</span></div><div><strong>5%</strong><span>simple platform fee</span></div><div><strong>24/7</strong><span>anywhere on Earth</span></div></div>
+  </div>
+  <div class="heroCard" aria-label="Example tag">
+    <span class="pill demo">DEMO TAG</span><h3>🎒 Backpack · FI-DEMO42</h3>
+    <div id="heroQr" class="qrBox"></div>
+    <p class="meta">“Found this bag? Scan to contact the owner privately. Reward in Pi.”</p>
+    <div class="proof">✓ No personal data &nbsp; ✓ Fixed reward, no ransom &nbsp; ✓ Safe public handover</div>
+  </div>
+</section>
+
+<section class="section" style="padding-top:0"><div class="useCases">
+<span>🧳 Luggage</span><span>🔑 Keys</span><span>🐾 Pets</span><span>🛂 Passport holders</span><span>🎒 School bags</span><span>🎸 Instruments</span><span>🛡️ Anti-extortion by design</span>
+</div></section>
+
+<section id="found" class="section alt">
+  <p class="eyebrow">Finder flow</p><h2>Found something? You're a hero.</h2>
+  <p class="muted">Scan the QR, or type the code printed under it. You never see the owner's name or contact details — and they only see your city, never your exact location. A legitimate page never asks you for money or passwords.</p>
+  <form id="foundForm" class="form">
+    <div class="row"><label>Tag code<input name="code" required placeholder="FI-ABC234" autocapitalize="characters"></label>
+    <label>City where found (city only)<input name="city" required placeholder="Lagos"></label></div>
+    <label>Message to owner<textarea name="message" rows="3" required placeholder="Found your bag at the airport taxi rank. It's safe with staff at the desk…"></textarea></label>
+    <label>Safe handover idea<select name="handover"><option>Public place / staff desk</option><option>Police / lost-property office</option><option>Hotel / airport desk</option><option>Courier arranged by owner</option></select></label>
+    <button class="btn primary wide" type="submit">Send private message to owner</button>
+    <p id="foundMsg" role="status"></p>
+  </form>
+  <div id="foundResult"></div>
+</section>
+
+<section id="create" class="section split">
+  <div><p class="eyebrow">Owner flow</p><h2>Tag it before you lose it.</h2>
+  <p class="muted">Create a tag, fund the reward in Pi (held until return), print the QR and attach it. Reward is fixed in advance — finders can never raise the price. Pause or revoke anytime.</p>
+  <div class="profileCard"><h3>Your Pioneer profile</h3><div id="profileBox"></div></div></div>
+  <form id="tagForm" class="form">
+    <div class="row"><label>Item type<select name="itemType" id="itemTypeInput"></select></label>
+    <label>Reward (Pi)<input name="reward" type="number" min="0.1" max="1000" step="0.1" value="3" required></label></div>
+    <label>Private label (only you see this)<input name="label" required placeholder="Blue travel backpack"></label>
+    <p id="fundingNote" class="muted"></p>
+    <button class="btn primary wide" type="submit">Create tag & fund reward with Pi</button>
+    <p id="formMsg" role="status"></p>
+  </form>
+</section>
+
+<section id="mytags" class="section">
+  <div class="sectionHead"><div><p class="eyebrow">My tags</p><h2>Your tagged items</h2></div><p class="muted">Demo tags labelled. Print QR, test-scan it, keep a backup code inside the bag.</p></div>
+  <div id="tagGrid" class="grid"></div>
+  <p id="empty" class="empty" hidden>No tags yet — create your first above.</p>
+</section>
+
+<section id="safety" class="section alt">
+  <p class="eyebrow">Trust & safety</p><h2>Private, honest, no ransom. Ever.</h2>
+  <div class="steps">
+    <article><h3>Relay, never reveal</h3><p>QR holds only an opaque code. No name, phone, email, address or GPS — for owner or finder. City-level only.</p></article>
+    <article><h3>Fixed reward, escrow-funded</h3><p>Owner funds Pi up front. Finder can't demand more; ransom messages are blocked and reportable. Release only on owner-confirmed handover.</p></article>
+    <article><h3>Safe handover</h3><p>Meet at a public desk, police or lost-property office. Never go to a private address. We will NEVER ask your passphrase, OTP or password.</p></article>
+  </div>
+  <p class="muted">⚠️ Check your tag for fake stickers covering the QR. If a page asks a finder for money or passwords, it is not us — report it.</p>
+</section>
+</main>
+<footer>
+  <p><strong>FoundIt for Pi</strong> · Built by Isaac Ochagwu Ijachi · Pi Next Hackathon entry</p>
+  <p><a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a> · Pi-only transactions · Not affiliated with Pi Core Team</p>
+</footer>
+<dialog id="detailDialog"><button class="close" id="closeDetail" aria-label="Close">×</button><div id="detailBody"></div></dialog>
+<div id="toast" role="status"></div>
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body></html>
