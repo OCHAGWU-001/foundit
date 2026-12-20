@@ -4,7 +4,7 @@
 Built by **Isaac Ochagwu Ijachi** (@9JA360) — Pi Next Hackathon entry #3 of 3 (deadline 5 Jan 2027 23:59 PST). Codename: PiLost. Public name follows Pi trademark guidance (must not start with "Pi").
 
 - **Repository:** https://github.com/OCHAGWU-001/foundit
-- **Live app (planned):** https://foundit.vercel.app — deploy pending; final URL confirmed here once live.
+- **Live app:** https://foundit-eight-lake.vercel.app (deployed 20 Dec 2026, Vercel Hobby; demo mode labelled outside Pi Browser)
 
 ## Why it wins
 - **Physical virality:** every printed tag in every airport/taxi/school advertises the app.
@@ -21,7 +21,7 @@ Landing, create tag + client-side QR generation + print view, scan deep-link (`?
 npm test          # node --test tests/logic.test.js
 npm start         # python3 -m http.server 8000 → http://localhost:8000
 ```
-Deploy: Vercel Hobby (`vercel.json` + serverless `api/` ready), subdomain must not start with "pi" (e.g. foundit.vercel.app). Env (hosting only, never commit): `PI_API_KEY`, `ADMIN_SECRET`. Production: add `validation-key.txt` from Pi Developer Portal, `sandbox:false` in Pi Browser.
+Deploy: Vercel Hobby (`vercel.json` + serverless `api/` ready), subdomain must not start with "pi" (foundit-eight-lake.vercel.app). Env (hosting only, never commit): `PI_API_KEY`, `ADMIN_SECRET`. Production: add `validation-key.txt` from Pi Developer Portal, `sandbox:false` in Pi Browser.
 
 ## Status
-Built 20 Dec 2026, tests passing. Code public at https://github.com/OCHAGWU-001/foundit. Not yet deployed/entered — next: deploy (planned https://foundit.vercel.app), Developer Portal app, sandbox payment test, Mainnet listing, demo video, submit before deadline.
+Built 20 Dec 2026, tests passing. Code public at https://github.com/OCHAGWU-001/foundit. Live https://foundit-eight-lake.vercel.app (20 Dec 2026), not yet entered — next: Developer Portal app, sandbox payment test, Mainnet listing, demo video, submit before deadline.

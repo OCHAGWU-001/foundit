@@ -9,7 +9,7 @@ Builder: **Isaac Ochagwu Ijachi** (@9JA360), Nigeria, solo. Pi Next Hackathon, d
 - **Pi integration:** Pi authentication (username+payments), U2A escrow funding via createPayment with server approve/complete, A2U finder payout via Platform API, Pi-only, demo mode labelled outside Pi Browser.
 - **Safety:** relay-never-reveal, anti-extortion screening + report path, public-place handover, pause/revoke, fake-sticker warning, never asks passphrase/OTP.
 - **Repository:** https://github.com/OCHAGWU-001/foundit
-- **Live app (planned):** https://foundit.vercel.app — deploy pending; final URL confirmed here once live.
+- **Live app:** https://foundit-eight-lake.vercel.app (deployed 20 Dec 2026, Vercel Hobby; demo mode labelled outside Pi Browser)
 
 ## Demo video script (≤3 min)
 1. (0:00) Hook: bag left in taxi. "My name and number are NOT on this tag — watch it come home."
@@ -21,7 +21,7 @@ Builder: **Isaac Ochagwu Ijachi** (@9JA360), Nigeria, solo. Pi Next Hackathon, d
 
 ## Checklist before submit
 - [x] GitHub repo public, README renders — https://github.com/OCHAGWU-001/foundit
-- [ ] Deploy live (subdomain not starting with pi), mobile verified, real screenshots
+- [x] Deploy live https://foundit-eight-lake.vercel.app (subdomain not starting with pi) — mobile/real screenshots to recapture
 - [ ] Developer Portal app + validation-key.txt, PI_API_KEY/ADMIN_SECRET in hosting env
 - [ ] Sandbox U2A payment test, then small real Mainnet payment
 - [ ] Mainnet listing application
