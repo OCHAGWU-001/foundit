@@ -52,6 +52,22 @@ function fail(status, code, message, extra) {
   return Object.assign(new Error(message), { status, code, extra });
 }
 
+// Horizon calls must never hang a payout/refund request forever (Isaac,
+// 21 Dec 2026: "Approving…" stuck). Each Horizon step times out and
+// returns a clear blocker code; retrying with the SAME idempotencyKey
+// resumes the same payment, so a timeout can never double-pay.
+const HORIZON_TIMEOUT_MS = 9000;
+function withTimeout(promise, label, ms) {
+  const limit = ms || HORIZON_TIMEOUT_MS;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(fail(504, 'horizon_timeout',
+      `${label} timed out after ${Math.round(limit / 1000)}s. Retry with the SAME idempotencyKey to resume safely.`)), limit);
+  });
+  return Promise.race([Promise.resolve(promise), timeout])
+    .finally(() => clearTimeout(timer));
+}
+
 let queue = Promise.resolve();
 function serialized(fn) {
   const run = queue.then(fn, fn);
@@ -61,6 +77,7 @@ function serialized(fn) {
 
 async function executePayout({ config, input, deps }) {
   const { pi, stellar, env } = deps;
+  const horizonTimeoutMs = deps.horizonTimeoutMs || HORIZON_TIMEOUT_MS;
   const now = deps.now || (() => Date.now());
   const { itemId, amount, uid, idempotencyKey, kind } = input;
 
@@ -78,15 +95,19 @@ async function executePayout({ config, input, deps }) {
 
   // Preflight: account + balance, before creating any Pi payment.
   let account;
-  try { account = await server.loadAccount(fromAddress); }
+  try { account = await withTimeout(server.loadAccount(fromAddress), 'Outgoing wallet account load', horizonTimeoutMs); }
   catch (e) {
+    if (e && e.code === 'horizon_timeout') {
+      throw fail(504, 'outgoing_wallet_horizon_timeout',
+        'Pi blockchain (Horizon) did not respond while loading the outgoing app wallet. Payout not created; refund/payout stays pending. Retry with the SAME idempotencyKey.');
+    }
     throw fail(503, 'outgoing_wallet_not_funded',
       'Outgoing app wallet account was not found / could not be loaded on the Pi blockchain. It must be approved and funded (float) before payouts can send. Payout not created.');
   }
   let feeStroops = 100000; // 0.01 Pi
   try {
     if (typeof server.fetchBaseFee === 'function') {
-      const f = Number(await server.fetchBaseFee());
+      const f = Number(await withTimeout(server.fetchBaseFee(), 'Base fee fetch', Math.min(horizonTimeoutMs, 3000)));
       if (Number.isFinite(f) && f > 0) feeStroops = Math.max(f, 100000);
     }
   } catch (e) { /* fall back to 0.01 Pi */ }
@@ -137,7 +158,14 @@ async function executePayout({ config, input, deps }) {
   let txid = payment.transaction && payment.transaction.txid;
   if (!txid) {
     // Reload account for a fresh sequence number right before signing.
-    const fresh = await server.loadAccount(fromAddress);
+    let fresh;
+    try { fresh = await withTimeout(server.loadAccount(fromAddress), 'Outgoing wallet account reload', horizonTimeoutMs); }
+    catch (e) {
+      throw fail(e && e.code === 'horizon_timeout' ? 504 : 502,
+        e && e.code === 'horizon_timeout' ? 'payout_horizon_timeout' : 'payout_account_reload_failed',
+        'Could not reload the outgoing app wallet before signing. No transaction signed. Retry with the SAME idempotencyKey to resume this payment safely.',
+        { paymentId, network });
+    }
     const tx = new stellar.TransactionBuilder(fresh, {
       fee: String(feeStroops),
       networkPassphrase: net.passphrase,
@@ -152,7 +180,7 @@ async function executePayout({ config, input, deps }) {
       .build();
     tx.sign(keypair);
     try {
-      const submitted = await server.submitTransaction(tx);
+      const submitted = await withTimeout(server.submitTransaction(tx), 'Payout transaction submission', horizonTimeoutMs);
       txid = submitted && (submitted.hash || submitted.id);
     } catch (e) {
       // Ambiguous submit: check whether Pi already recorded a transaction.
@@ -161,8 +189,11 @@ async function executePayout({ config, input, deps }) {
         txid = check && check.transaction && check.transaction.txid;
       } catch (e2) { /* fall through */ }
       if (!txid) {
-        throw fail(502, 'payout_submit_failed',
-          'Blockchain submission failed. Retry with the SAME idempotencyKey to resume this payment safely.',
+        const timedOut = e && e.code === 'horizon_timeout';
+        throw fail(timedOut ? 504 : 502, timedOut ? 'payout_submit_timeout' : 'payout_submit_failed',
+          timedOut
+            ? 'Blockchain submission timed out and Pi has not recorded a transaction yet. It may still land; retry with the SAME idempotencyKey — the existing payment is resumed/checked first, never duplicated.'
+            : 'Blockchain submission failed. Retry with the SAME idempotencyKey to resume this payment safely.',
           { paymentId, network });
       }
     }
@@ -226,4 +257,4 @@ function makePayoutHandler(config, depsOverride) {
 }
 
 function executePayoutSerialized(args) { return serialized(() => executePayout(args)); }
-module.exports = { makePayoutHandler, executePayout, executePayoutSerialized, networkOf, amountString, validAmount };
+module.exports = { makePayoutHandler, executePayout, executePayoutSerialized, networkOf, amountString, validAmount, withTimeout, HORIZON_TIMEOUT_MS };
