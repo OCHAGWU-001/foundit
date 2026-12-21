@@ -64,7 +64,7 @@ function openTag(id){
   if(t.status==='active') btn('Pause tag',()=>{t.status='paused';save();render();openTag(id);toast('Tag paused');});
   if(t.status==='paused') btn('Reactivate tag',()=>{t.status='active';save();render();openTag(id);toast('Tag active ✓');},true);
   if(t.status==='found') btn('Arrange safe handover',()=>{t.status='handover';save();render();openTag(id);toast('Handover arranged — public place only');},true);
-  if(t.status==='handover') btn('Confirm item returned & release reward',async()=>{await payout(t);t.status='rewarded';save();render();openTag(id);toast('Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)');},true);
+  if(t.status==='handover') btn('Confirm item returned & release reward',async()=>{await payout(t);t.status=window.Pi?'reward_pending_payout':'rewarded';save();render();openTag(id);toast(window.Pi?'Returned ✓ Reward queued — Pi is released automatically once the outgoing wallet is approved/funded.':'Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)');},true);
   if(!['rewarded','revoked'].includes(t.status)) btn('Revoke tag',()=>{t.status='revoked';save();render();openTag(id);toast('Tag revoked');});
   if(L.canDeleteLocalTag(t,user?.username)) btn('Delete local tag',async ()=>{
     const refund=L.refundOnDelete(t,user?.username);
