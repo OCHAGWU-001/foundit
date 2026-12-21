@@ -74,5 +74,12 @@
     const h=String(hostname||'').toLowerCase();
     return h==='localhost'||h==='127.0.0.1'||h.includes('sandbox')||h.includes('staging')||new URLSearchParams(search||'').has('sandbox');
   }
-  return {isSandboxHost,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,canDeleteLocalTag,refundOnDelete,publicTagView};
+  const MAINNET_APP_URL='https://founditforpi1246.pinet.com';
+  const TESTNET_APP_URL='https://founditforpi5580.pinet.com';
+  function networkSwitcher(sandbox){
+    return sandbox
+      ? {network:'Testnet',label:'🧪 Testnet staging — free test Pi only, no real Pi moves here.',linkText:'Open Mainnet app',href:MAINNET_APP_URL,signInLabel:'Sign in with Pi (Testnet web)'}
+      : {network:'Mainnet',label:'🟣 Mainnet — real Pi moves here.',linkText:'Open Testnet staging',href:TESTNET_APP_URL,signInLabel:'Sign in with Pi (Mainnet web)'};
+  }
+  return {networkSwitcher,isSandboxHost,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,canDeleteLocalTag,refundOnDelete,publicTagView};
 });
