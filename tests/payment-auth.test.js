@@ -12,7 +12,7 @@ test('funding re-authenticates when Pi is present but token is missing',()=>{
 
 test('demo simulation is only for outside Pi Browser',()=>{
   assert.doesNotMatch(app,/!window\.Pi\|\|!accessToken/);
-  assert.match(app,/if\(!window\.Pi\)\{[^}]*Demo/);
+  assert.match(app,/if\(!inPiBrowser\)\{[^}]*Demo/);
 });
 
 test('auth failure blocks funding instead of posting simulated',()=>{
