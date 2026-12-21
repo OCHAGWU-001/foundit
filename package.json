@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "start": "python3 -m http.server 8000",
-    "test": "node --test tests/logic.test.js tests/pi-signin.test.js tests/sandbox.test.js"
+    "test": "node --test tests/logic.test.js tests/pi-signin.test.js tests/sandbox.test.js tests/payment-auth.test.js"
   },
   "version": "1.0.0"
 }
