@@ -16,7 +16,7 @@ test('demo simulation is only for outside Pi Browser',()=>{
 });
 
 test('auth failure blocks funding instead of posting simulated',()=>{
-  assert.match(app,/if\(!await ensurePiAuth\(\)\)\{[^}]*return false;/);
+  assert.match(app,/if\(!await ensurePiAuth\(\)\)\{[^}]*return \{ok:false\};/);
 });
 
 test('server approval failure is checked before payment can proceed',()=>{

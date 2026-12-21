@@ -48,7 +48,7 @@
   // Local deletion is only for a locally created tag that is paused/revoked.
   // Active/found/handover/rewarded tags stay, so a live QR/escrow is not orphaned.
   function canDeleteLocalTag(t, username){
-    if(!t || !/^t-/.test(String(t.id||'')) || !['paused','revoked'].includes(t.status)) return false;
+    if(!t || !/^t-/.test(String(t.id||'')) || !['paused','revoked'].includes(t.status) || t.foundReport) return false;
     if(t.owner && username && t.owner!==username) return false;
     return true;
   }
@@ -56,11 +56,23 @@
     return {code:tag.code,itemType:tag.itemType,status:tag.status,reward:tag.reward,
       message:'You found a tagged item. Message the owner privately — their name and contact details stay hidden.'};
   }
+
+  // Refund-on-delete: deleting a paused/revoked tag with no finder involved
+  // requests a refund of the escrow-funded amount. Pi has no automatic
+  // reversal — a real refund is a separate App-to-User payout by the
+  // operator from the outgoing app wallet. Never claim it is already sent.
+  function refundOnDelete(t, username){
+    if(!canDeleteLocalTag(t, username)) return {eligible:false, refundNeeded:false, amount:0, status:'not_eligible', label:'Only your own paused/revoked local tag with no finder report can be deleted with a refund request.'};
+    const amount = Number(t.funding&&t.funding.amount) || fundingAmount(t.reward);
+    if(t.demo || (t.funding&&t.funding.demo)) return {eligible:true, refundNeeded:false, amount:0, status:'no_refund_demo', label:'Demo tag — no real Pi was paid, so no refund is needed.'};
+    if(t.funding&&t.funding.paymentId) return {eligible:true, refundNeeded:true, amount, paymentId:t.funding.paymentId, txid:t.funding.txid||null, status:'requested_pending_operator_payout', label:'Refund requested — pending operator payout. Not sent yet.'};
+    return {eligible:true, refundNeeded:true, amount, paymentId:null, txid:null, status:'requested_payment_unverified', label:'Refund requested — no payment record on this device; the operator must verify the original payment before paying.'};
+  }
   // Pi Testnet sandbox detection: staging/sandbox hostnames, localhost, or ?sandbox.
   // Production hostnames contain none of these markers and stay sandbox:false.
   function isSandboxHost(hostname, search){
     const h=String(hostname||'').toLowerCase();
     return h==='localhost'||h==='127.0.0.1'||h.includes('sandbox')||h.includes('staging')||new URLSearchParams(search||'').has('sandbox');
   }
-  return {isSandboxHost,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,canDeleteLocalTag,publicTagView};
+  return {isSandboxHost,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,canDeleteLocalTag,refundOnDelete,publicTagView};
 });

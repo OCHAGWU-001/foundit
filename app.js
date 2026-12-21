@@ -6,6 +6,10 @@ const seed = [
  {id:'demo-3',demo:true,code:'FI-KEY123',itemType:'Keys',label:'House keys (demo)',reward:2,status:'paused',created:'2026-12-20'}
 ];
 let tags = JSON.parse(localStorage.getItem('fi_tags')||'null') || seed;
+let refundRequests = JSON.parse(localStorage.getItem('fi_refund_requests')||'[]');
+if(!Array.isArray(refundRequests)) refundRequests=[];
+const saveRefunds=()=>localStorage.setItem('fi_refund_requests',JSON.stringify(refundRequests));
+const REFUND_LABELS={requested_pending_operator_payout:'Refund requested — pending operator payout. Not sent yet.',requested_payment_unverified:'Refund requested — operator must verify the original payment first. Not sent yet.',no_refund_demo:'Demo — no real Pi paid, no refund needed.'};
 let user = JSON.parse(localStorage.getItem('fi_user')||'null');
 let accessToken = null;
 const save=()=>localStorage.setItem('fi_tags',JSON.stringify(tags));
@@ -32,8 +36,9 @@ function render(){
 }
 function renderProfile(){
   const returned=tags.filter(t=>t.status==='rewarded').length;
-  $('#profileBox').innerHTML=user?`<p><strong>@${esc(user.username)}</strong> · KYC-verified Pioneer</p><p class="muted">${tags.length} tags · ${returned} items returned & rewarded. Trust grows with every honest handover.</p>`
-  :`<p class="muted">Sign in with Pi inside Pi Browser to own tags and claim rewards. Finders can message without an account. We will NEVER ask your passphrase, OTP or password.</p>`;
+  const refundsHtml=refundRequests.length?`<h3>My refund requests</h3>`+refundRequests.map(r=>`<p class="muted">Tag ${esc(r.title)} · ${r.amount} Pi · ${esc(REFUND_LABELS[r.status]||r.status)}</p>`).join(''):'';
+ $('#profileBox').innerHTML=(user?`<p><strong>@${esc(user.username)}</strong> · KYC-verified Pioneer</p><p class="muted">${tags.length} tags · ${returned} items returned & rewarded. Trust grows with every honest handover.</p>`
+  :`<p class="muted">Sign in with Pi inside Pi Browser to own tags and claim rewards. Finders can message without an account. We will NEVER ask your passphrase, OTP or password.</p>`)+refundsHtml;
 }
 function printTag(id){
   const t=tags.find(x=>x.id===id); if(!t)return;
@@ -61,9 +66,29 @@ function openTag(id){
   if(t.status==='found') btn('Arrange safe handover',()=>{t.status='handover';save();render();openTag(id);toast('Handover arranged — public place only');},true);
   if(t.status==='handover') btn('Confirm item returned & release reward',async()=>{await payout(t);t.status='rewarded';save();render();openTag(id);toast('Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)');},true);
   if(!['rewarded','revoked'].includes(t.status)) btn('Revoke tag',()=>{t.status='revoked';save();render();openTag(id);toast('Tag revoked');});
-  if(L.canDeleteLocalTag(t,user?.username)) btn('Delete local tag',()=>{
-    if(!confirm(`Delete tag ${t.code} from this device? Its QR will no longer be managed here. This does not refund or cancel any Pi payment already made.`)) return;
-    tags=tags.filter(x=>x.id!==id); save(); render(); $('#detailDialog').close(); toast('Tag deleted from this device.');
+  if(L.canDeleteLocalTag(t,user?.username)) btn('Delete local tag',async ()=>{
+    const refund=L.refundOnDelete(t,user?.username);
+    if(!refund.eligible) return toast(refund.label);
+    const ask=refund.refundNeeded
+      ? `Delete tag ${t.code} and request a refund of ${refund.amount} Pi? Its QR will no longer be managed here. The refund is NOT instant and NOT automatic: it is paid back separately by the operator from the app outgoing wallet after checking your original payment. Pi network fees already paid cannot be returned.`
+      : `Delete tag ${t.code} from this device? Its QR will no longer be managed here. ${refund.label}`;
+    if(!confirm(ask)) return;
+    let status=refund.status;
+    if(refund.refundNeeded && refund.paymentId && window.Pi){
+      if(!await ensurePiAuth()) return toast('Pi sign-in is required to request this refund. Tag not deleted.');
+      try{
+        const res=await fetch('/api/payments/refund-request',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${accessToken}`},body:JSON.stringify({itemId:t.code,paymentId:refund.paymentId,amount:refund.amount})});
+        if(res.ok){ const data=await res.json(); status=data.refundStatus||status; }
+        else if([400,401,403].includes(res.status)){ const data=await res.json().catch(()=>({})); return toast('Refund request rejected: '+(data.error||res.status)+'. Tag not deleted.'); }
+        else status='requested_payment_unverified';
+      }catch(e){ status='requested_payment_unverified'; }
+    }
+    if(refund.refundNeeded && !refundRequests.some(r=>r.itemId===t.id||(refund.paymentId&&r.paymentId===refund.paymentId))){
+      refundRequests.unshift({id:'refund-'+Date.now(),itemId:t.id,title:t.code,amount:refund.amount,paymentId:refund.paymentId,txid:refund.txid,status,createdAt:new Date().toISOString()});
+      saveRefunds();
+    }
+    tags=tags.filter(x=>x.id!==id); save(); render(); $('#detailDialog').close();
+    toast(refund.refundNeeded?`Tag deleted. ${REFUND_LABELS[status]||status}`:'Tag deleted from this device.');
   });
   else if(/^t-/.test(t.id) && ['active','found','handover'].includes(t.status)){const note=document.createElement('p');note.className='muted';note.textContent='To delete this local tag, pause or revoke it first.';a.appendChild(note);}
   $('#detailDialog').showModal();
@@ -126,25 +151,25 @@ async function signIn(){
 $('#authBtn').onclick=signIn;
 async function fundReward(t){
   const amount=L.fundingAmount(t.reward);
-  if(!window.Pi){ toast(`Demo escrow simulated: ${amount} Pi (reward + 5% fee). Real funding in Pi Browser.`); return true; }
-  if(!await ensurePiAuth()){ toast('Pi sign-in is required to fund this reward. Tag not created.'); return false; }
+  if(!window.Pi){ toast(`Demo escrow simulated: ${amount} Pi (reward + 5% fee). Real funding in Pi Browser.`); return {ok:true,demo:true,amount}; }
+  if(!await ensurePiAuth()){ toast('Pi sign-in is required to fund this reward. Tag not created.'); return {ok:false}; }
   return new Promise((resolve)=>{
     Pi.createPayment({amount,memo:`FoundIt reward escrow ${t.code}`.slice(0,120),metadata:{tagCode:t.code,kind:'reward_escrow'}},{
-      onReadyForServerApproval: async paymentId=>{
+      onReadyForServerApproval: async pid=>{
         try{
-          const res=await fetch('/api/payments/approve',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${accessToken}`},body:JSON.stringify({paymentId})});
+          const res=await fetch('/api/payments/approve',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${accessToken}`},body:JSON.stringify({paymentId:pid})});
           if(!res.ok) throw new Error('Server approval failed ('+res.status+')');
-        }catch(e){ console.error(e); toast('Payment approval failed — tag not funded.'); resolve(false); }
+        }catch(e){ console.error(e); toast('Payment approval failed — tag not funded.'); resolve({ok:false}); }
       },
-      onReadyForServerCompletion: async (paymentId,txid)=>{
+      onReadyForServerCompletion: async (pid,txid)=>{
         try{
-          const res=await fetch('/api/payments/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentId,txid})});
+          const res=await fetch('/api/payments/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentId:pid,txid})});
           if(!res.ok) throw new Error('Server completion failed ('+res.status+')');
-          resolve(true);
-        }catch(e){ console.error(e); toast('Payment completion could not be confirmed — tag not created.'); resolve(false); }
+          resolve({ok:true,paymentId:pid,txid,amount,network:sandbox?'testnet':'mainnet'});
+        }catch(e){ console.error(e); toast('Payment completion could not be confirmed — tag not created.'); resolve({ok:false}); }
       },
-      onCancel:()=>{toast('Payment cancelled — tag not funded.');resolve(false);},
-      onError:(e)=>{console.error(e);toast('Payment error — tag not funded.');resolve(false);}
+      onCancel:()=>{toast('Payment cancelled — tag not funded.');resolve({ok:false});},
+      onError:(e)=>{console.error(e);toast('Payment error — tag not funded.');resolve({ok:false});}
     });
   });
 }
@@ -161,8 +186,9 @@ form.addEventListener('submit',async e=>{
   const v=L.validateTag(t);
   if(!v.ok){$('#formMsg').textContent=v.errors.join(' ');return;}
   t.id='t-'+Date.now(); t.code=L.makeTagCode(); t.status='active'; t.demo=!window.Pi; t.created=new Date().toISOString().slice(0,10);
-  const funded=await fundReward(t);
-  if(!funded){$('#formMsg').textContent='Funding not completed — tag not created.';return;}
+  const funding=await fundReward(t);
+  if(!funding.ok){$('#formMsg').textContent='Funding not completed — tag not created.';return;}
+  t.funding=funding;
   t.demo=!window.Pi; t.owner=user?.username||null;
   tags.unshift(t); save(); render(); form.reset(); fundingNote();
   $('#formMsg').textContent=`Tag ${t.code} created 🎉 Print the QR below and attach it.`;
