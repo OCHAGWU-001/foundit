@@ -3,4 +3,4 @@
 // flow, preflight blockers and idempotency rules. ADMIN_SECRET-guarded;
 // requires idempotencyKey (reuse on retry, never double-pays).
 const {makePayoutHandler}=require('../_a2u');
-module.exports=makePayoutHandler({itemField:'tagCode',kind:'reward_payout',memoLabel:'FoundIt reward'});
+module.exports=makePayoutHandler({app:'FoundIt',itemField:'tagCode',kind:'reward_payout',memoLabel:'FoundIt reward'});
