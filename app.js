@@ -85,33 +85,61 @@ $('#foundForm').addEventListener('submit',e=>{
 // Pi SDK — real calls, graceful demo outside Pi Browser
 const sandbox = L.isSandboxHost(location.hostname, location.search);
 if(sandbox){document.title='[TESTNET] '+document.title;const b=document.createElement('div');b.textContent='🧪 Pi Testnet staging — free test Pi only, no real Pi moves here.';b.style.cssText='background:#7c3aed;color:#fff;text-align:center;padding:8px;font-weight:700';document.body.prepend(b);}
-async function initPi(){ if(window.Pi){ try{ await Pi.init({version:'2.0',sandbox}); }catch(e){ console.warn('Pi.init',e);} } }
+let piInitPromise=null;
+function initPi(){
+  if(!window.Pi) return Promise.resolve(false);
+  if(!piInitPromise) piInitPromise=Pi.init({version:'2.0',sandbox}).then(()=>true).catch(e=>{console.warn('Pi.init',e);piInitPromise=null;return false;});
+  return piInitPromise;
+}
 async function onIncompletePayment(payment){
   if(payment?.transaction?.txid){ await fetch('/api/payments/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentId:payment.identifier,txid:payment.transaction.txid})}).catch(()=>{}); }
 }
-async function signIn(){
-  if(!window.Pi) return toast('Open inside Pi Browser for real Pi sign-in. Demo mode active.');
+async function ensurePiAuth(){
+  if(!window.Pi) return false;
+  if(accessToken) return true;
+  // A restored username is not an auth session: accessToken is memory-only,
+  // so authenticate again before any payment after a reload.
+  if(!await initPi()) return false;
   try{
     const auth=await Pi.authenticate(['username','payments'],onIncompletePayment);
+    if(!auth?.accessToken) return false;
     accessToken=auth.accessToken;
     const res=await fetch('/api/verify',{method:'POST',headers:{Authorization:`Bearer ${accessToken}`}});
     const data=res.ok?await res.json():null;
     user={username:data?.username||auth.user.username,uid:data?.uid||auth.user.uid};
     localStorage.setItem('fi_user',JSON.stringify(user));
     $('#authBtn').textContent='@'+user.username; $('#modeBanner').textContent='Signed in with Pi ✓ Real Pi rewards enabled in Pi Browser.';
-    renderProfile(); toast('Welcome, Pioneer @'+user.username);
-  }catch(e){ toast('Pi sign-in unavailable here — demo mode. Open in Pi Browser.'); }
+    renderProfile();
+    return true;
+  }catch(e){ accessToken=null; console.warn('Pi authenticate',e); return false; }
+}
+async function signIn(){
+  if(!window.Pi) return toast('Open inside Pi Browser for real Pi sign-in. Demo mode active.');
+  if(await ensurePiAuth()) toast('Welcome, Pioneer @'+user.username);
+  else toast('Pi sign-in failed. Please try again in Pi Browser.');
 }
 $('#authBtn').onclick=signIn;
-function fundReward(t){
+async function fundReward(t){
   const amount=L.fundingAmount(t.reward);
-  if(!window.Pi||!accessToken){ toast(`Demo escrow simulated: ${amount} Pi (reward + 5% fee). Real funding in Pi Browser.`); return Promise.resolve(true); }
+  if(!window.Pi){ toast(`Demo escrow simulated: ${amount} Pi (reward + 5% fee). Real funding in Pi Browser.`); return true; }
+  if(!await ensurePiAuth()){ toast('Pi sign-in is required to fund this reward. Tag not created.'); return false; }
   return new Promise((resolve)=>{
     Pi.createPayment({amount,memo:`FoundIt reward escrow ${t.code}`.slice(0,120),metadata:{tagCode:t.code,kind:'reward_escrow'}},{
-      onReadyForServerApproval: async paymentId=>{ await fetch('/api/payments/approve',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${accessToken}`},body:JSON.stringify({paymentId})}); },
-      onReadyForServerCompletion: async (paymentId,txid)=>{ await fetch('/api/payments/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentId,txid})}); resolve(true); },
+      onReadyForServerApproval: async paymentId=>{
+        try{
+          const res=await fetch('/api/payments/approve',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${accessToken}`},body:JSON.stringify({paymentId})});
+          if(!res.ok) throw new Error('Server approval failed ('+res.status+')');
+        }catch(e){ console.error(e); toast('Payment approval failed — tag not funded.'); resolve(false); }
+      },
+      onReadyForServerCompletion: async (paymentId,txid)=>{
+        try{
+          const res=await fetch('/api/payments/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paymentId,txid})});
+          if(!res.ok) throw new Error('Server completion failed ('+res.status+')');
+          resolve(true);
+        }catch(e){ console.error(e); toast('Payment completion could not be confirmed — tag not created.'); resolve(false); }
+      },
       onCancel:()=>{toast('Payment cancelled — tag not funded.');resolve(false);},
-      onError:(e)=>{console.error(e);toast('Payment error. Tag saved unfunded.');resolve(false);}
+      onError:(e)=>{console.error(e);toast('Payment error — tag not funded.');resolve(false);}
     });
   });
 }
@@ -127,9 +155,10 @@ form.addEventListener('submit',async e=>{
   const t=Object.fromEntries(new FormData(form).entries()); t.reward=Number(t.reward);
   const v=L.validateTag(t);
   if(!v.ok){$('#formMsg').textContent=v.errors.join(' ');return;}
-  t.id='t-'+Date.now(); t.code=L.makeTagCode(); t.status='active'; t.demo=!accessToken; t.created=new Date().toISOString().slice(0,10);
+  t.id='t-'+Date.now(); t.code=L.makeTagCode(); t.status='active'; t.demo=!window.Pi; t.created=new Date().toISOString().slice(0,10);
   const funded=await fundReward(t);
-  if(!funded){$('#formMsg').textContent='Funding not completed.';return;}
+  if(!funded){$('#formMsg').textContent='Funding not completed — tag not created.';return;}
+  t.demo=!window.Pi;
   tags.unshift(t); save(); render(); form.reset(); fundingNote();
   $('#formMsg').textContent=`Tag ${t.code} created 🎉 Print the QR below and attach it.`;
   toast('Tag created ◎ Print & attach');
