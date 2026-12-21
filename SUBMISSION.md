@@ -4,9 +4,9 @@ Builder: **Isaac Ochagwu Ijachi** (@9JA360), Nigeria, solo. Pi Next Hackathon, d
 - **App name:** FoundIt for Pi (codename PiLost; trademark-safe)
 - **Category:** Utility / commerce-adjacent (everyday Pi spend + earn)
 - **One-liner:** QR tags that bring lost things home — private contact, safe handover, Pi reward.
-- **Description:** Owners create QR tags for bags, keys, pets and passport holders and escrow-fund a Pi reward. A finder anywhere on Earth scans (or types the code), messages the owner privately — no personal data is ever shown, coarse city only — arranges a safe public handover, and is paid in Pi on owner confirmation. Ransom demands are blocked by design: the reward is fixed before the tag activates.
+- **Description:** Owners create QR tags for bags, keys, pets and passport holders and fund a Pi reward in advance. A finder anywhere on Earth scans (or types the code), messages the owner privately — no personal data is ever shown, coarse city only — arranges a safe public handover, and is paid in Pi on owner confirmation. Ransom demands are blocked by design: the reward is fixed before the tag activates.
 - **Why Pioneers / why now:** 60M+ KYC-verified Pioneers in 200+ countries are a living lost-and-found network no startup can copy. ~24M bags mishandled yearly (SITA). Every printed tag markets Pi in the physical world.
-- **Pi integration:** Pi authentication (username+payments), U2A escrow funding via createPayment with server approve/complete, A2U finder payout via Platform API, Pi-only, demo mode labelled outside Pi Browser.
+- **Pi integration:** Pi authentication (username+payments), U2A reward funding via createPayment with server approve/complete, A2U finder payout via Platform API, Pi-only, demo mode labelled outside Pi Browser.
 - **Safety:** relay-never-reveal, anti-extortion screening + report path, public-place handover, pause/revoke, fake-sticker warning, never asks passphrase/OTP.
 - **Repository:** https://github.com/OCHAGWU-001/foundit
 - **Live app:** https://foundit-eight-lake.vercel.app (deployed 20 Dec 2026, Vercel Hobby; demo mode labelled outside Pi Browser)
@@ -34,8 +34,15 @@ Pi Sign-In is enabled in the Pi Developer Console (Production/Mainnet). The web 
 
 ## Admin alerts + status (refund/payout monitoring)
 
-No database: every verified refund request and payout outcome emits one structured server log line in Vercel Logs — search `PI_ADMIN_ALERT` (events `refund_requested`, `refund_pending`, `refund_sent`, `payout_pending`, `payout_sent`). Each line is JSON with only `app`, `amount`, `paymentId`, `code`, `network`, `kind`, `timestamp` — never uid, wallet addresses, seeds, API keys or tokens. In Vercel: project `foundit` → Logs → search `PI_ADMIN_ALERT` (Production = Mainnet, Preview/sandbox deployment = Testnet); filter further with e.g. `refund_pending`.
+Every verified refund request and payout outcome emits one structured server log line in Vercel Logs — search `PI_ADMIN_ALERT` (events `refund_requested`, `refund_pending`, `refund_sent`, `payout_pending`, `payout_sent`). Each line is JSON with only `app`, `amount`, `paymentId`, `code`, `network`, `kind`, `timestamp` — never uid, wallet addresses, seeds, API keys or tokens. In Vercel: project `foundit` → Logs → search `PI_ADMIN_ALERT` (Production = Mainnet, Preview/sandbox deployment = Testnet); filter further with e.g. `refund_pending`.
 
 Optional push alerts: set env `ADMIN_ALERT_WEBHOOK_URL` (Production and Preview separately in Vercel env settings, never committed) to an HTTPS webhook Isaac controls (chat/automation endpoint). The same JSON is POSTed with a 3s timeout; a webhook failure never blocks or changes a refund/payout. Unset = logs only.
 
 Live status snapshot: `GET https://foundit-eight-lake.vercel.app/api/admin/status` (Mainnet) or `GET https://foundit-sandbox.vercel.app/api/admin/status` (Testnet), header `x-admin-secret: <ADMIN_SECRET value>` (value stays in Vercel env / Isaac's hands, never in chat or repo). Returns network, outgoing wallet configured/seed-valid/masked address/balance when Horizon answers, incomplete App-to-User payments count/total/ids/amounts/status, and whether the alert webhook is configured. No secrets, uids or full addresses are returned; without the secret it returns 403.
+
+
+## Cross-device records + payout queue
+
+Server records (optional Upstash Redis REST store, `api/_store.js`) make tags findable cross-device: authenticated `GET/POST /api/tags` (funding `paymentId` verified server-side), authenticated `POST /api/found-reports` capturing the finder's Pi uid privately (owner sees coarse city + message only), owner-verified `POST /api/handover/confirm` paying the captured finder through an idempotent refund/payout queue (status/attempts/blocker code; `pending_blocked` until the outgoing wallet is approved/funded), and `GET /api/payments/refunds` for own-refund merge. Uids never appear in logs, alerts, client or admin output; admin status reports store configured + queue counts.
+
+**Upstash setup still to do (exact):** create two separate Upstash Redis databases (Production/Mainnet and Preview/Testnet), copy each database's REST API pair `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` (not `redis://`, not read-only), set the Production pair in Vercel scoped **Production only** and the separate Preview pair scoped **Preview only**, then redeploy both. Until then the app is in honest logs-only fallback (`stored: false`, local/demo merge still works).

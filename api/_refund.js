@@ -9,6 +9,17 @@
 // double-pay. If the outgoing wallet is not yet approved/funded/configured,
 // nothing is created and the refund stays pending with the exact blocker;
 // the approval button retries the same automatic payout once it is ready.
+// When the Upstash store is configured the refund is also queued durably
+// (api/_store.js) under the same idempotency key with status/attempts/
+// blocker code; without it, behaviour is logs-only and stored:false. The
+// recipient uid stays server-only in the queue record.
+const { createStore, publicQueueRecord, enqueueQueueRecord, updateQueueRecord } = require('./_store');
+function normaliseNetwork(payment, store) {
+  const raw = String((payment && payment.network) || '').toLowerCase();
+  if (raw.includes('testnet')) return 'testnet';
+  if (raw.includes('mainnet')) return 'mainnet';
+  return store.network;
+}
 function makeRefundHandler(config, depsOverride) {
   const { emitAdminAlert } = require('./_admin');
   return async (req, res) => {
@@ -44,6 +55,47 @@ function makeRefundHandler(config, depsOverride) {
       }, extra || {}), alertDeps).catch(() => {});
       await alert('refund_requested', { code: 'verified_original_payment' });
       const idempotencyKey = ('refund-' + String(paymentId)).replace(/[^A-Za-z0-9:_-]/g, '-').slice(0, 64);
+      const env = (depsOverride && depsOverride.env) ||
+        (depsOverride && depsOverride.payoutDeps && depsOverride.payoutDeps.env) || process.env;
+      const store = (depsOverride && depsOverride.store) || createStore({ env });
+      const network = normaliseNetwork(payment, store);
+      let queued = { stored: false, record: null, code: 'store_not_configured' };
+      try {
+        queued = await enqueueQueueRecord(store, {
+          id: idempotencyKey, kind: 'refund', amount: refundAmount,
+          itemId: String(itemId || payment.metadata[config.metadataField] || paymentId),
+          tagCode: String(itemId || payment.metadata[config.metadataField] || paymentId),
+          paymentId: String(paymentId), network, uid: String(me.uid),
+        });
+      } catch (e) {
+        if (e.code === 'queue_idempotency_conflict') throw e;
+        queued = { stored: false, record: null, code: e.code || 'store_unavailable' };
+      }
+      if (store.configured) {
+        // Cross-device guard: a finder report stored from another device
+        // must never be orphaned by a delete-refund.
+        const tagCode = String(itemId || payment.metadata[config.metadataField] || '');
+        const tagRecord = tagCode
+          ? await store.getJSON(store.key('tag', tagCode.toUpperCase())).catch(() => null) : null;
+        if (tagRecord && String(tagRecord.ownerUid || '') === String(me.uid) &&
+            tagRecord.foundReport && tagRecord.status !== 'rewarded') {
+          return json(res, 409, { ok: false, verifiedPayment: true, stored: queued.stored,
+            refundSent: false, code: 'finder_report_exists', paymentId,
+            error: 'A finder has already reported this tag, so it cannot be delete-refunded. Confirm handover to release the finder reward instead.' });
+        }
+      }
+      if (queued.record && queued.record.status === 'sent') {
+        return json(res, 200, { ok: true, verifiedPayment: true, stored: true, refundSent: true,
+          alreadySent: true, refundStatus: 'refund_sent_automatic', paymentId,
+          refundPaymentId: queued.record.payoutPaymentId, txid: queued.record.txid,
+          amount: refundAmount, network: queued.record.network || network,
+          queue: publicQueueRecord(queued.record),
+          note: 'Refund was already sent automatically; it cannot be sent twice.' });
+      }
+      if (queued.stored) {
+        await updateQueueRecord(store, idempotencyKey, { status: 'pending', code: null },
+          { incrementAttempt: true }).catch(() => {});
+      }
       try {
         const execute = (depsOverride && depsOverride.executePayout) ||
           require('./_a2u').executePayoutSerialized;
@@ -55,17 +107,37 @@ function makeRefundHandler(config, depsOverride) {
           deps,
           input: { itemId: String(itemId || paymentId), amount: refundAmount, uid: String(me.uid), idempotencyKey, kind: `${config.payoutKind}_refund` },
         });
+        let queueRecord = null;
+        if (queued.stored) {
+          const updated = await updateQueueRecord(store, idempotencyKey, {
+            status: 'sent', code: 'refund_sent_automatic',
+            payoutPaymentId: result.paymentId, txid: result.txid,
+            network: result.network || network,
+          }).catch(() => null);
+          queueRecord = updated && updated.record;
+        }
         await alert('refund_sent', { refundPaymentId: result.paymentId,
-          network: result.network || payment.network || null, code: 'refund_sent_automatic' });
-        return json(res, 200, { ok: true, verifiedPayment: true, stored: false, refundSent: true,
+          network: result.network || network, code: 'refund_sent_automatic' });
+        return json(res, 200, { ok: true, verifiedPayment: true, stored: queued.stored, refundSent: true,
           refundStatus: 'refund_sent_automatic', paymentId, refundPaymentId: result.paymentId,
-          txid: result.txid, amount: refundAmount, network: result.network || payment.network || null,
+          txid: result.txid, amount: refundAmount, network: result.network || network,
+          queue: publicQueueRecord(queueRecord),
           note: 'Refund approved and sent automatically as an App-to-User payout.' });
       } catch (e) {
+        let queueRecord = null;
+        if (queued.stored) {
+          const updated = await updateQueueRecord(store, idempotencyKey, {
+            status: 'blocked', code: e.code || 'automatic_refund_blocked',
+            payoutPaymentId: (e.extra && e.extra.paymentId) || null,
+            txid: (e.extra && e.extra.txid) || null,
+          }).catch(() => null);
+          queueRecord = updated && updated.record;
+        }
         await alert('refund_pending', { code: e.code || 'automatic_refund_blocked' });
-        return json(res, 202, { ok: true, verifiedPayment: true, stored: false, refundSent: false,
+        return json(res, 202, { ok: true, verifiedPayment: true, stored: queued.stored, refundSent: false,
           refundStatus: 'requested_pending_operator_payout', paymentId, amount: refundAmount,
-          network: payment.network || null, code: e.code || 'automatic_refund_blocked',
+          network, code: e.code || 'automatic_refund_blocked',
+          queue: publicQueueRecord(queueRecord),
           note: `Automatic refund approved but not sent yet: ${e.message} Tap "Approve automatic refund" to retry once the outgoing wallet is ready; retrying can never double-pay.` });
       }
     } catch (e) { return json(res, e.status || 500, { error: e.message }); }
