@@ -19,8 +19,13 @@ const crypto = require('crypto');
 const L = require('../logic');
 const {
   createStore, hashUid, safePart, publicQueueRecord,
-  enqueueQueueRecord, updateQueueRecord, listQueueForRecipient,
+  enqueueQueueRecord, updateQueueRecord, listQueueForRecipient, withStoreLock,
 } = require('./_store');
+const { rateLimited, tooMany, bodyRejected } = require('./_pi');
+// Abuse caps (shared free Redis): bounded tags per owner and finder
+// reports per tag keep indexes/responses finite. Generous vs real use.
+const MAX_TAGS_PER_OWNER = 100;
+const MAX_REPORTS_PER_TAG = 20;
 const { emitAdminAlert } = require('./_admin');
 
 const HANDOVER_OPTIONS = [
@@ -41,7 +46,7 @@ function bearer(req) {
 }
 async function requireMe(req, res, ctx) {
   const token = bearer(req);
-  if (!token) { ctx.json(res, 401, { error: 'Missing Pi access token' }); return null; }
+  if (!token || token.length > 4096) { ctx.json(res, 401, { error: 'Missing Pi access token' }); return null; }
   const me = await ctx.pi('/me', { method: 'GET', token });
   if (!me || !me.uid) { ctx.json(res, 401, { error: 'Pi sign-in could not be verified' }); return null; }
   return me;
@@ -99,10 +104,12 @@ async function loadTag(ctx, code) {
   if (!ctx.store.configured) return null;
   return ctx.store.getJSON(tagKey(ctx.store, code));
 }
+function tagIndexes(ctx, tag) {
+  // Owner index only; the old global tags set was write-only growth.
+  return tag.ownerUid ? [ctx.store.key('index', 'owner-tags', hashUid(tag.ownerUid))] : [];
+}
 async function saveTag(ctx, tag) {
-  const indexes = [ctx.store.key('index', 'tags')];
-  if (tag.ownerUid) indexes.push(ctx.store.key('index', 'owner-tags', hashUid(tag.ownerUid)));
-  return ctx.store.putRecord(tagKey(ctx.store, tag.code), tag, indexes);
+  return ctx.store.putRecord(tagKey(ctx.store, tag.code), tag, tagIndexes(ctx, tag));
 }
 async function verifyFundingPayment(ctx, me, code, reward, paymentId) {
   const payment = await ctx.pi(`/payments/${encodeURIComponent(paymentId)}`, { method: 'GET' });
@@ -140,13 +147,20 @@ function makeTagsHandler(depsOverride) {
       if (req.method === 'GET') {
         const q = queryOf(req);
         if (q.code) {
+          // Unauthenticated QR lookup: rate-limit enumeration/quota burn.
+          if (rateLimited(req, 'tags-public', 120, 60000)) return tooMany(res);
           const code = L.normaliseCode(q.code);
           if (!L.isValidCode(code)) return ctx.json(res, 400, { error: 'Enter a valid tag code like FI-ABC234.' });
           if (!ctx.store.configured) return ctx.json(res, 200, { ok: true, stored: false, code: 'store_not_configured', tag: null });
           const tag = await loadTag(ctx, code);
           if (!tag || tag.deletedAt) return ctx.json(res, 404, { error: 'Tag not found. Check the code, or hand the item to police / lost-property office.' });
-          return ctx.json(res, 200, { ok: true, stored: true, tag: L.publicTagView(tag) });
+          // Public view only (no personal data): short CDN cache absorbs
+          // repeat QR scans; status changes still apply server-side on
+          // report/confirm, which always read fresh.
+          return ctx.json(res, 200, { ok: true, stored: true, tag: L.publicTagView(tag) },
+            { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60' });
         }
+        if (rateLimited(req, 'tags', 120, 60000)) return tooMany(res);
         const me = await requireMe(req, res, ctx); if (!me) return undefined;
         if (!ctx.store.configured) return ctx.json(res, 200, { ok: true, stored: false, code: 'store_not_configured', tags: [] });
         const records = await ctx.store.listRecords(ctx.store.key('index', 'owner-tags', hashUid(me.uid)));
@@ -157,11 +171,16 @@ function makeTagsHandler(depsOverride) {
         return ctx.json(res, 200, { ok: true, stored: true, tags });
       }
       if (req.method !== 'POST') return ctx.json(res, 405, { error: 'GET or POST only' });
+      if (rateLimited(req, 'tags', 120, 60000)) return tooMany(res);
+      if (bodyRejected(req, res)) return undefined;
       const me = await requireMe(req, res, ctx); if (!me) return undefined;
       const body = req.body || {};
+      if (body.action && !['update', 'delete'].includes(body.action)) {
+        return ctx.json(res, 400, { error: 'Unknown action.' });
+      }
       const code = L.normaliseCode(body.code || '');
       if (!L.isValidCode(code)) return ctx.json(res, 400, { error: 'Enter a valid tag code like FI-ABC234.' });
-      const existing = ctx.store.configured ? await loadTag(ctx, code) : null;
+      let existing = ctx.store.configured ? await loadTag(ctx, code) : null;
       if (existing && String(existing.ownerUid || '') !== String(me.uid)) {
         return ctx.json(res, 409, { error: 'That tag code is already registered. Create a new tag code.' });
       }
@@ -170,16 +189,25 @@ function makeTagsHandler(depsOverride) {
       if (body.action === 'delete') {
         if (!ctx.store.configured) return ctx.json(res, 202, { ok: true, stored: false, code: 'store_not_configured', deleted: false });
         if (!existing || existing.deletedAt) return ctx.json(res, 200, { ok: true, stored: true, deleted: true, alreadyDeleted: true });
-        if (!['paused', 'revoked'].includes(existing.status) || existing.foundReport) {
+        const fresh = await loadTag(ctx, code);
+        if (!fresh || fresh.deletedAt) return ctx.json(res, 200, { ok: true, stored: true, deleted: true, alreadyDeleted: true });
+        if (!['paused', 'revoked'].includes(fresh.status) || fresh.foundReport) {
           return ctx.json(res, 409, { error: 'Only a paused/revoked tag with no finder report can be deleted.' });
         }
-        existing.deletedAt = at; existing.updatedAt = at;
-        await saveTag(ctx, existing);
+        fresh.deletedAt = at; fresh.updatedAt = at;
+        await saveTag(ctx, fresh);
+        // Free the owner-index slot (tombstone record itself is kept so
+        // the printed QR code can never be re-registered by someone else).
+        await ctx.store.command('SREM',
+          ctx.store.key('index', 'owner-tags', hashUid(me.uid)), tagKey(ctx.store, code)).catch(() => {});
         return ctx.json(res, 200, { ok: true, stored: true, deleted: true });
       }
       if (body.action === 'update') {
         if (!ctx.store.configured) return ctx.json(res, 202, { ok: true, stored: false, code: 'store_not_configured', tag: null });
         if (!existing || existing.deletedAt) return ctx.json(res, 404, { error: 'Tag not found on the server yet.' });
+        const fresh = await loadTag(ctx, code);
+        if (!fresh || fresh.deletedAt) return ctx.json(res, 404, { error: 'Tag not found on the server yet.' });
+        existing = fresh;
         const status = String(body.status || '');
         if (status && !TAG_STATUSES.includes(status)) return ctx.json(res, 400, { error: 'Unknown tag status.' });
         if (status === 'rewarded' || status === 'returned') {
@@ -207,9 +235,34 @@ function makeTagsHandler(depsOverride) {
           Math.abs(Number(existing.reward) - candidate.reward) > 1e-9) {
         return ctx.json(res, 409, { error: 'Reward cannot change after funding or a finder report.' });
       }
+      if (!existing && ctx.store.configured) {
+        // Cap check before funding verification: never let an owner fund
+        // a tag that then cannot be registered.
+        const owned = await ctx.store.indexCount(
+          ctx.store.key('index', 'owner-tags', hashUid(me.uid)));
+        if (owned !== null && owned >= MAX_TAGS_PER_OWNER) {
+          return ctx.json(res, 429, { error: 'Tag limit reached for this account.', code: 'tag_limit' });
+        }
+      }
       let funding = existing && existing.funding ? existing.funding : null;
       const paymentId = body.paymentId || (body.funding && body.funding.paymentId) || null;
+      if (paymentId && !/^[A-Za-z0-9_-]{1,128}$/.test(String(paymentId))) {
+        return ctx.json(res, 400, { error: 'valid paymentId required' });
+      }
       if (paymentId) funding = await verifyFundingPayment(ctx, me, code, candidate.reward, String(paymentId));
+      if (existing && ctx.store.configured) {
+        // Reload so a finder report/status change during the Pi funding
+        // check is preserved, not overwritten by the stale copy.
+        const fresh = await loadTag(ctx, code);
+        if (fresh && String(fresh.ownerUid || '') === String(me.uid) && !fresh.deletedAt) {
+          if ((fresh.funded || fresh.foundReport) &&
+              Math.abs(Number(fresh.reward) - candidate.reward) > 1e-9) {
+            return ctx.json(res, 409, { error: 'Reward cannot change after funding or a finder report.' });
+          }
+          existing = fresh;
+          if (!paymentId && fresh.funding) funding = fresh.funding;
+        }
+      }
       const tag = {
         id: existing ? existing.id : (safePart(body.id || `t-${ctx.now()}`, 64) || `t-${ctx.now()}`),
         code, ownerUid: String(me.uid),
@@ -225,8 +278,18 @@ function makeTagsHandler(depsOverride) {
       if (!ctx.store.configured) {
         return ctx.json(res, 202, { ok: true, stored: false, code: 'store_not_configured', tag: ownerTagView(tag) });
       }
+      if (!existing) {
+        // NX claim: a concurrent creator of the same code loses cleanly
+        // instead of overwriting (or being overwritten by) this record.
+        const claimed = await ctx.store.createRecordNX(
+          tagKey(ctx.store, code), tag, tagIndexes(ctx, tag));
+        if (!claimed) {
+          return ctx.json(res, 409, { error: 'That tag code is already registered. Create a new tag code.' });
+        }
+        return ctx.json(res, 201, { ok: true, stored: true, tag: ownerTagView(tag) });
+      }
       await saveTag(ctx, tag);
-      return ctx.json(res, existing ? 200 : 201, { ok: true, stored: true, tag: ownerTagView(tag) });
+      return ctx.json(res, 200, { ok: true, stored: true, tag: ownerTagView(tag) });
     } catch (e) { return ctx.json(res, e.status || 500, { error: e.message, code: e.code || undefined }); }
   };
 }
@@ -237,6 +300,8 @@ function makeFoundReportsHandler(depsOverride) {
   return async (req, res) => {
     const ctx = depsOf(depsOverride);
     try {
+      if (rateLimited(req, req.method === 'POST' ? 'found-reports-post' : 'found-reports', 30, 60000)) return tooMany(res);
+      if (req.method === 'POST' && bodyRejected(req, res)) return undefined;
       const me = await requireMe(req, res, ctx); if (!me) return undefined;
       if (req.method === 'GET') {
         if (!ctx.store.configured) return ctx.json(res, 200, { ok: true, stored: false, code: 'store_not_configured', reports: [] });
@@ -277,27 +342,40 @@ function makeFoundReportsHandler(depsOverride) {
         return ctx.json(res, 409, { error: `This tag is ${tag.status}. Please hand the item to police / lost-property office.` });
       }
       const at = new Date(ctx.now()).toISOString();
+      // One report per finder per tag: id no longer includes city/message,
+      // so rewording cannot spam the owner or repeatedly overwrite the
+      // latest-reporter slot that the reward pays.
       const id = 'report-' + crypto.createHash('sha256')
-        .update(`${me.uid}|${code}|${city}|${message}`).digest('hex').slice(0, 20);
+        .update(`${me.uid}|${code}`).digest('hex').slice(0, 20);
       const existing = await ctx.store.getJSON(reportKey(ctx.store, id));
       if (existing) {
         return ctx.json(res, 200, { ok: true, stored: true, finderCaptured: true, duplicate: true, report: reportView(existing, 'finder') });
+      }
+      const reportCount = await ctx.store.indexCount(ctx.store.key('index', 'tag-reports', code));
+      if (reportCount !== null && reportCount >= MAX_REPORTS_PER_TAG) {
+        return ctx.json(res, 429, { error: 'This tag already has many finder reports. Please hand the item to police / lost-property office.', code: 'report_limit' });
       }
       const report = {
         id, tagCode: code, finderUid: String(me.uid), ownerUid: String(tag.ownerUid || ''),
         city, message, handover, status: 'submitted', createdAt: at, updatedAt: at,
       };
       await ctx.store.putRecord(reportKey(ctx.store, id), report, [
-        ctx.store.key('index', 'reports'),
         ctx.store.key('index', 'tag-reports', code),
         ctx.store.key('index', 'owner-reports', hashUid(tag.ownerUid)),
         ctx.store.key('index', 'finder-reports', hashUid(me.uid)),
       ]);
-      tag.foundReport = { reportId: id, city, message, handover, at };
-      tag.latestReportId = id;
-      if (tag.status === 'active') tag.status = 'found';
-      tag.updatedAt = at;
-      await saveTag(ctx, tag);
+      // Merge onto a fresh copy: a stale save must not resurrect a tag
+      // that was paused/revoked/rewarded after the first load.
+      const fresh = await loadTag(ctx, code);
+      if (!fresh || fresh.deletedAt ||
+          ['paused', 'revoked', 'rewarded', 'handover', 'returned'].includes(fresh.status)) {
+        return ctx.json(res, 409, { error: 'This tag is no longer accepting finder reports. Please hand the item to police / lost-property office.' });
+      }
+      fresh.foundReport = { reportId: id, city, message, handover, at };
+      fresh.latestReportId = id;
+      if (fresh.status === 'active') fresh.status = 'found';
+      fresh.updatedAt = at;
+      await saveTag(ctx, fresh);
       return ctx.json(res, 201, { ok: true, stored: true, finderCaptured: true, report: reportView(report, 'finder') });
     } catch (e) { return ctx.json(res, e.status || 500, { error: e.message, code: e.code || undefined }); }
   };
@@ -311,6 +389,8 @@ function makeConfirmHandoverHandler(depsOverride) {
     const ctx = depsOf(depsOverride);
     const { d, env, store } = ctx;
     if (req.method !== 'POST') return ctx.json(res, 405, { error: 'POST only' });
+    if (rateLimited(req, 'handover-confirm', 30, 60000)) return tooMany(res);
+    if (bodyRejected(req, res)) return undefined;
     try {
       const me = await requireMe(req, res, ctx); if (!me) return undefined;
       const body = req.body || {};
@@ -328,6 +408,9 @@ function makeConfirmHandoverHandler(depsOverride) {
       }
       const reportId = body.reportId || tag.latestReportId ||
         (tag.foundReport && tag.foundReport.reportId) || null;
+      if (reportId && !/^[A-Za-z0-9_-]{1,96}$/.test(String(reportId))) {
+        return ctx.json(res, 400, { error: 'valid reportId required' });
+      }
       if (!reportId) {
         return ctx.json(res, 409, { ok: true, payoutSent: false, status: 'pending_blocked',
           code: 'finder_report_missing', tagCode: code,
@@ -350,7 +433,11 @@ function makeConfirmHandoverHandler(depsOverride) {
           note: 'This tag has no verified Pi funding payment, so the reward cannot be released yet.' });
       }
       const amount = Number(tag.reward);
-      const idempotencyKey = safePart(`reward-${code}-${report.id}`, 64);
+      // One reward per tag, ever: keying by tag (not report) means a
+      // second/late finder report can never trigger a second reward
+      // payout for the same item, even if tag state races.
+      const idempotencyKey = safePart(`reward-${code}`, 64);
+      return await withStoreLock(store, 'payout', async () => {
       let queued = null;
       try {
         queued = await enqueueQueueRecord(store, {
@@ -425,7 +512,11 @@ function makeConfirmHandoverHandler(depsOverride) {
           note: `Handover confirmed. Finder reward is queued but not sent yet: ${e.message} Confirming again retries the same queued payout and can never double-pay.`,
           queue: publicQueueRecord(queueRecord) });
       }
-    } catch (e) { return ctx.json(res, e.status || 500, { error: e.message, code: e.code || undefined }); }
+      });
+    } catch (e) {
+      return ctx.json(res, e.status || 500, { ok: false, payoutSent: false,
+        status: 'pending_blocked', error: e.message, code: e.code || undefined });
+    }
   };
 }
 
@@ -434,6 +525,7 @@ function makeOwnRefundsHandler(depsOverride) {
   return async (req, res) => {
     const ctx = depsOf(depsOverride);
     if (req.method !== 'GET') return ctx.json(res, 405, { error: 'GET only' });
+    if (rateLimited(req, 'own-refunds', 120, 60000)) return tooMany(res);
     try {
       const me = await requireMe(req, res, ctx); if (!me) return undefined;
       if (!ctx.store.configured) {
@@ -452,5 +544,5 @@ function makeOwnRefundsHandler(depsOverride) {
 module.exports = {
   makeTagsHandler, makeFoundReportsHandler, makeConfirmHandoverHandler,
   makeOwnRefundsHandler, ownerTagView, reportView, coarseCityError,
-  HANDOVER_OPTIONS, TAG_STATUSES,
+  HANDOVER_OPTIONS, TAG_STATUSES, MAX_TAGS_PER_OWNER, MAX_REPORTS_PER_TAG,
 };

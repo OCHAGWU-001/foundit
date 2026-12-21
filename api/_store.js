@@ -23,6 +23,11 @@ const crypto = require('crypto');
 
 const STORE_TIMEOUT_MS = 3000;
 const QUEUE_STATUSES = ['pending', 'blocked', 'sent'];
+// Hard cap on any single index listing: SMEMBERS+MGET of an unbounded set
+// would burn shared Upstash bandwidth/commands and balloon the response.
+// SSCAN pages up to this many members; beyond it the listing is partial
+// (per-owner/per-tag creation caps in _records keep real sets far smaller).
+const MAX_LIST_RECORDS = 500;
 
 function networkOf(env) {
   const raw = String((env && env.PI_NETWORK) ||
@@ -83,16 +88,19 @@ function createStore(deps) {
       }, timeoutMs);
     });
     try {
-      const res = await Promise.race([
-        Promise.resolve(fetchImpl(`${baseUrl}${path}`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal: ctrl ? ctrl.signal : undefined,
-        })),
+      const { res, data } = await Promise.race([
+        (async () => {
+          const r = await fetchImpl(`${baseUrl}${path}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: ctrl ? ctrl.signal : undefined,
+          });
+          const d = r && typeof r.json === 'function' ? await r.json().catch(() => null) : null;
+          return { res: r, data: d };
+        })(),
         timeout,
       ]);
-      const data = res && typeof res.json === 'function' ? await res.json().catch(() => null) : null;
       if (!res || !res.ok || !data || data.error) {
         throw storeError('store_unavailable', 'Server store is unavailable.');
       }
@@ -151,14 +159,38 @@ function createStore(deps) {
       await store.pipeline(commands);
       return true;
     },
-    async listIndex(indexKey) {
-      if (!configured) return [];
-      const members = await store.command('SMEMBERS', indexKey);
-      return Array.isArray(members) ? members.map(String) : [];
+    // Create-only write: SET NX claims the key, so two concurrent creators
+    // of the same tag code cannot overwrite each other (last-write-wins
+    // would let a racer hijack/lose a funded tag). Returns false if taken.
+    async createRecordNX(key, record, indexKeys) {
+      if (!configured) return false;
+      const claimed = await store.command('SET', key, JSON.stringify(record), 'NX');
+      if (claimed !== 'OK') return false;
+      const indexes = indexKeys || [];
+      if (indexes.length) await store.pipeline(indexes.map(idx => ['SADD', idx, key]));
+      return true;
     },
-    async listRecords(indexKey) {
+    async listIndex(indexKey, limit) {
       if (!configured) return [];
-      const keys = await store.listIndex(indexKey);
+      const cap = Math.max(1, Math.min(Number(limit) || MAX_LIST_RECORDS, MAX_LIST_RECORDS));
+      const seen = new Set();
+      let cursor = '0';
+      // Bounded SSCAN: at most ~20 pages, stops once the cap is reached.
+      for (let page = 0; page < 20 && seen.size < cap; page++) {
+        const reply = await store.command('SSCAN', indexKey, cursor, 'COUNT', 100);
+        if (!Array.isArray(reply)) break;
+        cursor = String(reply[0] === undefined ? '0' : reply[0]);
+        for (const m of Array.isArray(reply[1]) ? reply[1] : []) {
+          seen.add(String(m));
+          if (seen.size >= cap) break;
+        }
+        if (cursor === '0') break;
+      }
+      return [...seen];
+    },
+    async listRecords(indexKey, limit) {
+      if (!configured) return [];
+      const keys = await store.listIndex(indexKey, limit);
       if (!keys.length) return [];
       const values = await store.command('MGET', ...keys);
       const out = [];
@@ -182,10 +214,12 @@ function createStore(deps) {
 // server-only: it stays in Redis so a retry can pay the right Pioneer,
 // and is stripped by publicQueueRecord for client/admin output.
 function queueKey(store, id) { return store.key('queue', safePart(id, 96)); }
+// Only indexes that are actually read: status (admin counts) and recipient
+// (own refunds). The old global queue / queue-item sets were write-only
+// growth on a shared 250MB database and cost a command per enqueue/update.
 function queueIndexKeys(store, record) {
-  const keys = [store.key('index', 'queue'), store.key('index', 'queue-status', record.status)];
+  const keys = [store.key('index', 'queue-status', record.status)];
   if (record.uid) keys.push(store.key('index', 'queue-recipient', hashUid(record.uid)));
-  if (record.itemId) keys.push(store.key('index', 'queue-item', safePart(record.itemId)));
   return keys;
 }
 function publicQueueRecord(record) {
@@ -256,9 +290,9 @@ async function enqueueQueueRecord(store, input) {
     throw Object.assign(new Error('Idempotency key already used for a different payout. Refusing to pay twice.'),
       { status: 409, code: 'queue_idempotency_conflict' });
   }
-  // Backfill indexes in case the first enqueue died between SET and SADD.
-  const indexes = queueIndexKeys(store, existing);
-  if (indexes.length) await store.pipeline(indexes.map(idx => ['SADD', idx, key]));
+  // No index backfill here: every caller runs updateQueueRecord next,
+  // which re-adds the status/recipient indexes. Skipping it saves up to
+  // 4 commands on every idempotent retry/duplicate confirm.
   return { stored: true, created: false, record: existing };
 }
 async function updateQueueRecord(store, id, patch, opts) {
@@ -285,13 +319,16 @@ async function queueCounts(store) {
   if (!store || !store.configured) {
     return { total: null, byStatus: { pending: null, blocked: null, sent: null }, code: 'store_not_configured' };
   }
-  const [total, pending, blocked, sent] = await Promise.all([
-    store.indexCount(store.key('index', 'queue')),
-    store.indexCount(store.key('index', 'queue-status', 'pending')),
-    store.indexCount(store.key('index', 'queue-status', 'blocked')),
-    store.indexCount(store.key('index', 'queue-status', 'sent')),
-  ]);
-  return { total, byStatus: { pending, blocked, sent }, code: null };
+  const counts = await store.pipeline(QUEUE_STATUSES.map(st =>
+    ['SCARD', store.key('index', 'queue-status', st)]));
+  const byStatus = {};
+  QUEUE_STATUSES.forEach((st, i) => {
+    const n = Number(counts[i]);
+    byStatus[st] = Number.isFinite(n) ? n : null;
+  });
+  const total = QUEUE_STATUSES.every(st => byStatus[st] !== null)
+    ? QUEUE_STATUSES.reduce((sum, st) => sum + byStatus[st], 0) : null;
+  return { total, byStatus, code: null };
 }
 async function listQueueForRecipient(store, uid, kind) {
   if (!store || !store.configured || !uid) return [];
@@ -301,9 +338,57 @@ async function listQueueForRecipient(store, uid, kind) {
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 }
 
+// ---- Cross-instance payout lock ------------------------------------------
+// The A2U serializer in _a2u is per server instance; two Vercel instances
+// confirming/refunding concurrently could both pass the queue check and
+// both create+sign a Pi payment for the same idempotency key (double-pay),
+// and concurrent payouts from one wallet collide on sequence numbers.
+// When the store is configured, payout critical sections (enqueue ->
+// execute -> final queue update) run under this Redis lock: SET NX PX
+// claim, token-checked Lua release, bounded wait (1 SET/sec while waiting,
+// only under contention), then a retryable 409. Fail-closed: a store
+// outage blocks the payout attempt rather than paying unlocked. Without a
+// store there is no cross-instance lock (per-instance serializer only) —
+// that residual risk is why the store should stay configured.
+// NOTE: lock key is app-prefixed; if the same outgoing seed were ever
+// shared across the Pi apps, they would need one common lock key.
+const PAYOUT_LOCK_TTL_MS = 120000;
+const PAYOUT_LOCK_WAIT_MS = 20000;
+async function withStoreLock(store, name, fn, opts) {
+  if (!store || !store.configured) return fn();
+  const o = opts || {};
+  const ttlMs = o.ttlMs || PAYOUT_LOCK_TTL_MS;
+  const waitMs = o.waitMs === undefined ? PAYOUT_LOCK_WAIT_MS : o.waitMs;
+  const pollMs = o.pollMs || 1000;
+  const sleep = o.sleep || (ms => new Promise(r => setTimeout(r, ms)));
+  const key = store.key('lock', safePart(name, 64));
+  const token = crypto.randomBytes(16).toString('hex');
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const claimed = await store.command('SET', key, token, 'NX', 'PX', ttlMs);
+    if (claimed === 'OK') break;
+    if (Date.now() >= deadline) {
+      throw Object.assign(
+        new Error('Another payout is in progress. Retry in a few seconds with the same request; it cannot double-pay.'),
+        { status: 409, code: 'payout_in_progress' });
+    }
+    await sleep(Math.min(pollMs, Math.max(1, deadline - Date.now())));
+  }
+  try {
+    return await fn();
+  } finally {
+    // Token-checked release: never delete a lock that expired and was
+    // re-acquired by another instance. Best-effort; PX expiry is backstop.
+    await store.command('EVAL',
+      "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end",
+      1, key, token).catch(() => {});
+  }
+}
+
 module.exports = {
   createStore, storeConfigured, storeEnv, networkOf, hashUid, safePart,
   queueKey, publicQueueRecord, getQueueRecord, enqueueQueueRecord,
-  updateQueueRecord, queueCounts, listQueueForRecipient,
-  STORE_TIMEOUT_MS, QUEUE_STATUSES,
+  updateQueueRecord, queueCounts, listQueueForRecipient, withStoreLock,
+  STORE_TIMEOUT_MS, QUEUE_STATUSES, MAX_LIST_RECORDS,
+  PAYOUT_LOCK_TTL_MS, PAYOUT_LOCK_WAIT_MS,
 };

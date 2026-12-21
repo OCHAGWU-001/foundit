@@ -21,7 +21,8 @@
 // create/sign/submit/complete chain runs without manual steps once the
 // operator-approved trigger fires; public clients cannot drain the wallet.
 const crypto = require('crypto');
-const { createStore, publicQueueRecord, enqueueQueueRecord, updateQueueRecord } = require('./_store');
+const { createStore, publicQueueRecord, enqueueQueueRecord, updateQueueRecord, withStoreLock } = require('./_store');
+const { rateLimited, tooMany, bodyRejected } = require('./_pi');
 
 const NETWORKS = {
   mainnet: { horizon: 'https://api.mainnet.minepi.com', passphrase: 'Pi Network' },
@@ -129,7 +130,13 @@ async function executePayout({ config, input, deps }) {
     const incomplete = await pi('/payments/incomplete_server_payments', { method: 'GET' });
     const list = (incomplete && incomplete.incomplete_server_payments) || [];
     payment = list.find(p => p && p.metadata && p.metadata.idempotencyKey === idempotencyKey) || null;
-  } catch (e) { /* if listing fails, creation below is still guarded by Pi */ }
+  } catch (e) {
+    // Fail closed: Pi does not dedupe by metadata, so creating without
+    // knowing whether this key already has a payment risks a double-pay.
+    throw fail(502, 'incomplete_check_failed',
+      'Could not check for an existing payout with this idempotencyKey. Nothing created; retry with the SAME idempotencyKey.',
+      { network });
+  }
 
   if (payment) {
     if (String(payment.user_uid) !== String(uid) || Math.abs(Number(payment.amount) - amount) > 1e-7) {
@@ -224,6 +231,8 @@ function makePayoutHandler(config, depsOverride) {
   return async (req, res) => {
     const { json } = require('./_pi');
     if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
+    if (rateLimited(req, 'admin-payout', 30, 60000)) return tooMany(res);
+    if (bodyRejected(req, res)) return undefined;
     const env = (depsOverride && depsOverride.env) || process.env;
     if (!adminOk(req, env)) {
       return json(res, 403, { error: 'Payout requires operator approval (admin secret).' });
@@ -233,7 +242,9 @@ function makePayoutHandler(config, depsOverride) {
     const uid = body.uid;
     const idempotencyKey = String(body.idempotencyKey || '');
     const amount = validAmount(body.amount, env);
-    if (!itemId || !uid || amount === null) {
+    if (!itemId || !uid || amount === null ||
+        String(itemId).length > 96 || String(uid).length > 128 ||
+        (body.paymentId && !/^[A-Za-z0-9_-]{1,128}$/.test(String(body.paymentId)))) {
       return json(res, 400, { error: `${config.itemField}/itemId, uid and a positive amount (max ${env.PI_PAYOUT_MAX_PI || 100} Pi, 7dp) required` });
     }
     if (!/^[A-Za-z0-9:_-]{8,64}$/.test(idempotencyKey)) {
@@ -244,6 +255,8 @@ function makePayoutHandler(config, depsOverride) {
     // server-only. Logs-only fallback when unconfigured; a store outage
     // never blocks the payout attempt itself.
     const store = (depsOverride && depsOverride.store) || createStore({ env });
+    try {
+      return await withStoreLock(store, 'payout', async () => {
     let queued = { stored: false, record: null, code: 'store_not_configured' };
     try {
       queued = await enqueueQueueRecord(store, {
@@ -309,6 +322,11 @@ function makePayoutHandler(config, depsOverride) {
       return json(res, e.status || 500, Object.assign(
         { error: e.message, code: e.code || 'payout_failed', payoutSent: false,
           stored: queued.stored, queue: publicQueueRecord(queueRecord) }, e.extra || {}));
+    }
+      });
+    } catch (e) {
+      return json(res, e.status || 500, { error: e.message,
+        code: e.code || 'payout_failed', payoutSent: false });
     }
   };
 }
