@@ -13,7 +13,8 @@
 // (api/_store.js) under the same idempotency key with status/attempts/
 // blocker code; without it, behaviour is logs-only and stored:false. The
 // recipient uid stays server-only in the queue record.
-const { createStore, publicQueueRecord, enqueueQueueRecord, updateQueueRecord } = require('./_store');
+const { createStore, publicQueueRecord, enqueueQueueRecord, updateQueueRecord, withStoreLock } = require('./_store');
+const { rateLimited, tooMany, bodyRejected } = require('./_pi');
 function normaliseNetwork(payment, store) {
   const raw = String((payment && payment.network) || '').toLowerCase();
   if (raw.includes('testnet')) return 'testnet';
@@ -25,13 +26,25 @@ function makeRefundHandler(config, depsOverride) {
   return async (req, res) => {
     const { pi, json } = (depsOverride && depsOverride.piJson) || require('./_pi');
     if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
+    if (rateLimited(req, 'refund-request', 30, 60000)) return tooMany(res);
+    if (bodyRejected(req, res)) return undefined;
     const token = (req.headers.authorization || '').replace('Bearer ', '');
-    if (!token) return json(res, 401, { error: 'Missing Pi access token' });
+    if (!token || token.length > 4096) return json(res, 401, { error: 'Missing Pi access token' });
     const { itemId, paymentId, amount } = req.body || {};
-    if (!paymentId) return json(res, 400, { error: 'paymentId required' });
+    // paymentId goes into a Pi API path with the server key: strict shape
+    // only (no path/query injection), always encoded below.
+    if (!paymentId || !/^[A-Za-z0-9_-]{1,128}$/.test(String(paymentId))) {
+      return json(res, 400, { error: 'valid paymentId required' });
+    }
+    if (itemId !== undefined && String(itemId).length > 96) {
+      return json(res, 400, { error: 'valid itemId required' });
+    }
+    if (amount !== undefined && !Number.isFinite(Number(amount))) {
+      return json(res, 400, { error: 'valid amount required' });
+    }
     try {
       const me = await pi('/me', { method: 'GET', token });
-      const payment = await pi(`/payments/${paymentId}`, { method: 'GET' });
+      const payment = await pi(`/payments/${encodeURIComponent(paymentId)}`, { method: 'GET' });
       if (payment.direction !== 'user_to_app') return json(res, 400, { error: 'Not a user-to-app payment' });
       if (payment.user_uid !== me.uid) return json(res, 403, { error: 'Payment belongs to a different user' });
       if (!payment.metadata || payment.metadata.kind !== config.fundingKind)
@@ -53,24 +66,15 @@ function makeRefundHandler(config, depsOverride) {
         app: config.app, amount: refundAmount, paymentId,
         network: payment.network || null, kind: config.payoutKind,
       }, extra || {}), alertDeps).catch(() => {});
-      await alert('refund_requested', { code: 'verified_original_payment' });
       const idempotencyKey = ('refund-' + String(paymentId)).replace(/[^A-Za-z0-9:_-]/g, '-').slice(0, 64);
       const env = (depsOverride && depsOverride.env) ||
         (depsOverride && depsOverride.payoutDeps && depsOverride.payoutDeps.env) || process.env;
       const store = (depsOverride && depsOverride.store) || createStore({ env });
       const network = normaliseNetwork(payment, store);
+      // Cross-instance payout lock: enqueue -> guard -> execute -> final
+      // queue update is one critical section (see _store.withStoreLock).
+      return await withStoreLock(store, 'payout', async () => {
       let queued = { stored: false, record: null, code: 'store_not_configured' };
-      try {
-        queued = await enqueueQueueRecord(store, {
-          id: idempotencyKey, kind: 'refund', amount: refundAmount,
-          itemId: String(itemId || payment.metadata[config.metadataField] || paymentId),
-          tagCode: String(itemId || payment.metadata[config.metadataField] || paymentId),
-          paymentId: String(paymentId), network, uid: String(me.uid),
-        });
-      } catch (e) {
-        if (e.code === 'queue_idempotency_conflict') throw e;
-        queued = { stored: false, record: null, code: e.code || 'store_unavailable' };
-      }
       if (store.configured) {
         // Cross-device guard: a finder report stored from another device
         // must never be orphaned by a delete-refund.
@@ -84,6 +88,17 @@ function makeRefundHandler(config, depsOverride) {
             error: 'A finder has already reported this tag, so it cannot be delete-refunded. Confirm handover to release the finder reward instead.' });
         }
       }
+      try {
+        queued = await enqueueQueueRecord(store, {
+          id: idempotencyKey, kind: 'refund', amount: refundAmount,
+          itemId: String(itemId || payment.metadata[config.metadataField] || paymentId),
+          tagCode: String(itemId || payment.metadata[config.metadataField] || paymentId),
+          paymentId: String(paymentId), network, uid: String(me.uid),
+        });
+      } catch (e) {
+        if (e.code === 'queue_idempotency_conflict') throw e;
+        queued = { stored: false, record: null, code: e.code || 'store_unavailable' };
+      }
       if (queued.record && queued.record.status === 'sent') {
         return json(res, 200, { ok: true, verifiedPayment: true, stored: true, refundSent: true,
           alreadySent: true, refundStatus: 'refund_sent_automatic', paymentId,
@@ -92,6 +107,7 @@ function makeRefundHandler(config, depsOverride) {
           queue: publicQueueRecord(queued.record),
           note: 'Refund was already sent automatically; it cannot be sent twice.' });
       }
+      await alert('refund_requested', { code: 'verified_original_payment' });
       if (queued.stored) {
         await updateQueueRecord(store, idempotencyKey, { status: 'pending', code: null },
           { incrementAttempt: true }).catch(() => {});
@@ -140,7 +156,11 @@ function makeRefundHandler(config, depsOverride) {
           queue: publicQueueRecord(queueRecord),
           note: `Automatic refund approved but not sent yet: ${e.message} Tap "Approve automatic refund" to retry once the outgoing wallet is ready; retrying can never double-pay.` });
       }
-    } catch (e) { return json(res, e.status || 500, { error: e.message }); }
+      });
+    } catch (e) {
+      return json(res, e.status || 500, { ok: false, refundSent: false,
+        error: e.message, code: e.code || undefined });
+    }
   };
 }
 module.exports = { makeRefundHandler };

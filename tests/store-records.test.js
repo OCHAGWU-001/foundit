@@ -48,7 +48,15 @@ function fakeRedis() {
         return n;
       }
       case 'SMEMBERS': return [...(sets.get(args[0]) || [])];
+      case 'SSCAN': return ['0', [...(sets.get(args[0]) || [])]];
       case 'SCARD': return (sets.get(args[0]) || new Set()).size;
+      case 'DEL': { const had = kv.delete(args[0]); return had ? 1 : 0; }
+      case 'EVAL': {
+        // Token-checked lock release: EVAL script 1 key token
+        const key = args[2]; const token = args[3];
+        if (kv.get(key) === token) { kv.delete(key); return 1; }
+        return 0;
+      }
       default: throw new Error('unknown command ' + name);
     }
   }

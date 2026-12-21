@@ -86,10 +86,11 @@ async function syncFromServer(){
   if(syncInFlight) return syncInFlight;
   syncInFlight=(async()=>{
     try{
-      for(const t of tags){
-        if(!t.demo&&t.funding&&t.funding.paymentId&&(!t.server||t.funding.completionPending)){
-          await syncTagToServer(t);
-        }
+      // Bounded sequential re-sync (each is a Pi verify + Redis write on
+      // the server); the rest progress on the next sync.
+      const pendingSync=tags.filter(t=>!t.demo&&t.funding&&t.funding.paymentId&&(!t.server||t.funding.completionPending)).slice(0,25);
+      for(const t of pendingSync){
+        await syncTagToServer(t);
       }
       const [tagsRes,reportsRes,refundsRes]=await Promise.all([
         apiFetch('/api/tags'),apiFetch('/api/found-reports'),apiFetch('/api/payments/refunds')]);

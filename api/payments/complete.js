@@ -1,12 +1,15 @@
-const {pi,json}=require('../_pi');
+const {pi,json,rateLimited,rateLimitedKey,tooMany,bodyRejected}=require('../_pi');
 // Server-side completion (Phase III). Idempotent for SDK retries; the txid
 // must match the payment's own blockchain transaction when Pi has one.
 module.exports=async(req,res)=>{
   if(req.method!=='POST')return json(res,405,{error:'POST only'});
+  if(rateLimited(req,'payments-complete',120,60000))return tooMany(res);
+  if(bodyRejected(req,res))return undefined;
   const paymentId=String((req.body||{}).paymentId||'').trim();
   const txid=String((req.body||{}).txid||'').trim();
   if(!/^[A-Za-z0-9_-]{1,128}$/.test(paymentId)||!/^[A-Za-z0-9_-]{1,128}$/.test(txid))
     return json(res,400,{error:'valid paymentId and txid required'});
+  if(rateLimitedKey('payments-complete:'+paymentId,60,60000))return tooMany(res);
   try{
     const payment=await pi(`/payments/${encodeURIComponent(paymentId)}`,{method:'GET'});
     if(payment.direction!=='user_to_app')return json(res,400,{error:'Not a user-to-app payment'});

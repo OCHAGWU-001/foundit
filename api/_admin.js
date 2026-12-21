@@ -128,6 +128,10 @@ function makeAdminStatusHandler(config, depsOverride) {
   return async (req, res) => {
     const { pi, json } = (depsOverride && depsOverride.piJson) || require('./_pi');
     if (!['GET', 'POST'].includes(req.method)) return json(res, 405, { error: 'GET or POST only' });
+    // Slow admin-secret guessing and Horizon/Pi/Redis fan-out per call.
+    const { rateLimited, tooMany, bodyRejected } = require('./_pi');
+    if (rateLimited(req, 'admin-status', 30, 60000)) return tooMany(res);
+    if (req.method === 'POST' && bodyRejected(req, res)) return undefined;
     const env = (depsOverride && depsOverride.env) || process.env;
     if (!adminOk(req, env)) return json(res, 403, { error: 'Admin status requires the admin secret.' });
     const network = networkOf(env);
