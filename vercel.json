@@ -19,6 +19,10 @@
     {
       "source": "/validation-key.txt",
       "destination": "/api/validation-key"
+    },
+    {
+      "source": "/api/payout-address",
+      "destination": "/api/payments/refunds?action=payout-address"
     }
   ]
 }

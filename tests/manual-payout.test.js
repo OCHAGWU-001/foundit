@@ -476,3 +476,28 @@ test('client + docs: voluntary field, paid-manual labels, manual WRP procedure',
   const envExample = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
   assert.match(envExample, /manual-pay/);
 });
+
+test('function cap: payout-address shares refunds function via rewrite (12 max)', async () => {
+  const root = path.join(__dirname, '..');
+  const count = [];
+  (function walk(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(path.join(dir, e.name));
+      else if (e.name.endsWith('.js') && !e.name.startsWith('_')) count.push(e.name);
+    }
+  })(path.join(root, 'api'));
+  assert.ok(count.length <= 12, `serverless functions: ${count.length}`);
+  const vercel = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'));
+  assert.ok(vercel.rewrites.some(r => r.source === '/api/payout-address' &&
+    r.destination.includes('action=payout-address')));
+  // Dispatch: payout-address action reaches the address handler (401
+  // unauthenticated, not the refunds GET-only 405).
+  const handler = require('../api/payments/refunds');
+  let r = mockRes();
+  await handler({ method: 'POST', headers: {}, query: { action: 'payout-address' },
+    url: '/api/payments/refunds?action=payout-address', body: {} }, r);
+  assert.equal(r.statusCode, 401);
+  r = mockRes();
+  await handler({ method: 'POST', headers: {}, query: {}, url: '/api/payments/refunds', body: {} }, r);
+  assert.equal(r.statusCode, 405);
+});
