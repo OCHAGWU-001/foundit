@@ -149,7 +149,7 @@ function makeAdminStatusHandler(config, depsOverride) {
           : require('./_store').storeConfigured(env)),
       },
       store: { configured: false, provider: null, mode: 'logs-only', network,
-        queue: { total: null, byStatus: { pending: null, blocked: null, sent: null }, code: 'store_not_configured' } },
+        queue: { total: null, byStatus: { pending: null, blocked: null, sent: null, manual_sent: null }, code: 'store_not_configured' } },
       outgoing: {
         configured: Boolean(String(env.PI_WALLET_SEED || '').trim()),
         seedValid: false,
@@ -200,7 +200,7 @@ function makeAdminStatusHandler(config, depsOverride) {
     } catch (e) {
       const store = (depsOverride && depsOverride.store) || createStore({ env });
       out.store = Object.assign(store.status(), {
-        queue: { total: null, byStatus: { pending: null, blocked: null, sent: null },
+        queue: { total: null, byStatus: { pending: null, blocked: null, sent: null, manual_sent: null },
           code: e.code || 'store_unavailable' },
       });
       out.config.storeConfigured = store.configured;

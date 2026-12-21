@@ -13,7 +13,9 @@
 // (api/_store.js) under the same idempotency key with status/attempts/
 // blocker code; without it, behaviour is logs-only and stored:false. The
 // recipient uid stays server-only in the queue record.
-const { createStore, publicQueueRecord, enqueueQueueRecord, updateQueueRecord, withStoreLock } = require('./_store');
+const { createStore, publicQueueRecord, enqueueQueueRecord, updateQueueRecord, withStoreLock,
+  getPayoutAddress, setPayoutAddress } = require('./_store');
+const L = require('../logic');
 const { rateLimited, tooMany, bodyRejected } = require('./_pi');
 function normaliseNetwork(payment, store) {
   const raw = String((payment && payment.network) || '').toLowerCase();
@@ -41,6 +43,14 @@ function makeRefundHandler(config, depsOverride) {
     }
     if (amount !== undefined && !Number.isFinite(Number(amount))) {
       return json(res, 400, { error: 'valid amount required' });
+    }
+    // Optional voluntary PUBLIC payout address for manual refund while Pi
+    // outgoing approval is blocked. Private/admin only; seed/malformed
+    // values are rejected and never stored or echoed.
+    const payoutAddress = (req.body || {}).payoutAddress
+      ? String(req.body.payoutAddress).trim() : null;
+    if (L.payoutAddressError(payoutAddress)) {
+      return json(res, 400, { error: L.payoutAddressError(payoutAddress), code: 'invalid_payout_address' });
     }
     try {
       const me = await pi('/me', { method: 'GET', token });
@@ -89,15 +99,29 @@ function makeRefundHandler(config, depsOverride) {
         }
       }
       try {
+        if (payoutAddress && store.configured) {
+          await setPayoutAddress(store, me.uid, payoutAddress).catch(() => {});
+        }
         queued = await enqueueQueueRecord(store, {
           id: idempotencyKey, kind: 'refund', amount: refundAmount,
           itemId: String(itemId || payment.metadata[config.metadataField] || paymentId),
           tagCode: String(itemId || payment.metadata[config.metadataField] || paymentId),
           paymentId: String(paymentId), network, uid: String(me.uid),
+          payoutAddress: payoutAddress || await getPayoutAddress(store, me.uid),
         });
       } catch (e) {
         if (e.code === 'queue_idempotency_conflict') throw e;
         queued = { stored: false, record: null, code: e.code || 'store_unavailable' };
+      }
+      if (queued.record && queued.record.status === 'manual_sent') {
+        // Paid manually from the receiving (WRP) wallet: terminal, the
+        // automatic refund must never execute again for this payment.
+        return json(res, 200, { ok: true, verifiedPayment: true, stored: true, refundSent: true,
+          alreadySent: true, paidManual: true, refundStatus: 'refund_paid_manual', paymentId,
+          txid: queued.record.txid, amount: refundAmount,
+          network: queued.record.network || network,
+          queue: publicQueueRecord(queued.record),
+          note: 'Refund was paid manually; it cannot be sent twice.' });
       }
       if (queued.record && queued.record.status === 'sent') {
         return json(res, 200, { ok: true, verifiedPayment: true, stored: true, refundSent: true,

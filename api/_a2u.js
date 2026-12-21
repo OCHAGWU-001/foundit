@@ -271,6 +271,13 @@ function makePayoutHandler(config, depsOverride) {
       }
       queued = { stored: false, record: null, code: e.code || 'store_unavailable' };
     }
+    if (queued.record && queued.record.status === 'manual_sent') {
+      // Paid manually from the receiving (WRP) wallet: terminal, never
+      // execute the automatic payout for this key again.
+      return json(res, 200, { ok: true, payoutSent: true, alreadySent: true,
+        paidManual: true, stored: true, txid: queued.record.txid,
+        amount, network: queued.record.network, queue: publicQueueRecord(queued.record) });
+    }
     if (queued.record && queued.record.status === 'sent') {
       return json(res, 200, { ok: true, payoutSent: true, alreadySent: true, stored: true,
         paymentId: queued.record.payoutPaymentId, txid: queued.record.txid,
