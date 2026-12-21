@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>FoundIt manual payout admin</title>
+<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:auto;padding:20px;line-height:1.45;color:#171321}input,button{font:inherit;padding:12px;border-radius:10px}input{width:100%;box-sizing:border-box;margin:6px 0 14px}button{cursor:pointer;border:0;background:#6d28d9;color:white;font-weight:700}.secondary{background:#eee;color:#222}.card{border:1px solid #ddd;border-radius:14px;padding:14px;margin:12px 0;word-break:break-all}.warn{background:#fff7e6;padding:12px;border-radius:10px}#status{white-space:pre-wrap;background:#f5f3ff;padding:12px;border-radius:10px;min-height:24px}label{font-weight:700}</style></head>
+<body><h1>FoundIt — manual payout marking</h1>
+<p class="warn"><strong>Admin only.</strong> Enter the ADMIN_SECRET only on this page. It stays in this tab's memory, is sent only in the <code>x-admin-secret</code> header to this app, and is never stored. Never paste it in chat. Pay the exact queued amount first, then mark it with the real 64-character transaction ID. Marking locks automatic payout for that item.</p>
+<label for="secret">ADMIN_SECRET</label>
+<input id="secret" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Paste admin secret here">
+<button id="load" type="button">Load manual-pay queue</button>
+<button id="clear" class="secondary" type="button">Clear secret</button>
+<h2>Queue</h2><div id="queue"><p>No queue loaded.</p></div>
+<label for="txid">Transaction ID (64 hex characters)</label>
+<input id="txid" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Paste txid after paying">
+<button id="mark" type="button">Mark selected item paid manually</button>
+<h2>Result</h2><div id="status" role="status" aria-live="polite">Waiting.</div>
+<script>
+'use strict';
+const GET_URL='/api/admin/manual-payments', POST_URL='/api/admin/manual-payments', INCLUDE_ADDRESS=false;
+const $=id=>document.getElementById(id);
+let records=[];
+function setStatus(x){$('status').textContent=String(x);}
+function secret(){return $('secret').value;}
+function clearSecret(){$('secret').value='';}
+$('clear').addEventListener('click',()=>{clearSecret();setStatus('Secret cleared from this page.');});
+async function request(url,options){
+ const s=secret(); if(!s) throw new Error('Enter ADMIN_SECRET first.');
+ const r=await fetch(url,{...options,cache:'no-store',credentials:'same-origin',headers:{...(options.headers||{}),'x-admin-secret':s}});
+ let data={}; try{data=await r.json();}catch(e){}
+ if(!r.ok) throw new Error((data.error||data.code||('Request failed: '+r.status))+'');
+ return data;
+}
+function field(card,label,value){const p=document.createElement('p');const b=document.createElement('strong');b.textContent=label+': ';p.append(b,document.createTextNode(value==null||value===''?'—':String(value)));card.append(p);}
+function render(){
+ const box=$('queue');box.replaceChildren();
+ if(!records.length){const p=document.createElement('p');p.textContent='No pending or blocked manual-pay items.';box.append(p);return;}
+ records.forEach((r,i)=>{
+  const card=document.createElement('div');card.className='card';
+  const lab=document.createElement('label');const radio=document.createElement('input');radio.type='radio';radio.name='record';radio.value=String(i);radio.style.width='auto';if(i===0)radio.checked=true;
+  lab.append(radio,document.createTextNode(' Select this item'));card.append(lab);
+  field(card,'Amount (Pi)',r.amount);field(card,'Kind',r.kind||r.type);field(card,'Status',r.status);
+  field(card,'Item',r.itemId||r.tagCode);field(card,'Payout address',r.payoutAddress||'Not volunteered yet — do not pay manually');
+  field(card,'Idempotency key',r.idempotencyKey);field(card,'Network',r.network);field(card,'Code',r.code);
+  if(r.duplicateItemWarning)field(card,'Warning','Duplicate live item warning — reconcile before paying.');
+  box.append(card);
+ });
+}
+$('load').addEventListener('click',async()=>{
+ setStatus('Loading queue…');
+ try{const data=await request(GET_URL,{method:'GET'});records=data.records||data.items||data.payments||[];render();setStatus('Loaded '+records.length+' pending/blocked item(s). Check amount and address carefully before paying.');}
+ catch(e){records=[];render();setStatus('Could not load queue: '+e.message);}
+});
+$('mark').addEventListener('click',async()=>{
+ const chosen=document.querySelector('input[name="record"]:checked');
+ if(!chosen){setStatus('Load the queue and select an item first.');return;}
+ const r=records[Number(chosen.value)];const txid=$('txid').value.trim().toLowerCase();
+ if(!/^[0-9a-f]{64}$/.test(txid)){setStatus('Transaction ID must be exactly 64 hex characters. Nothing marked.');return;}
+ if(!r||!r.idempotencyKey||!(Number(r.amount)>0)){setStatus('Selected queue record is incomplete. Reload the queue.');return;}
+ const ok=confirm('Mark this exact manual payment as paid?\n\nAmount: '+r.amount+' Pi\nKind: '+(r.kind||r.type||'—')+'\nItem: '+(r.itemId||r.tagCode||'—')+'\nAddress: '+(r.payoutAddress||'—')+'\nKey: '+r.idempotencyKey+'\nTxid: '+txid+'\n\nThis locks automatic payout for this item.');
+ if(!ok){setStatus('Cancelled. Nothing marked.');return;}
+ setStatus('Marking paid manually…');
+ try{
+  const body={idempotencyKey:r.idempotencyKey,txid,amount:Number(r.amount)};
+  if(INCLUDE_ADDRESS&&r.payoutAddress)body.payoutAddress=r.payoutAddress;
+  const data=await request(POST_URL,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  setStatus('Paid manually ✓\n'+JSON.stringify(data,null,2)+'\n\nSecret and txid cleared. Reload queue to confirm it is gone.');
+  clearSecret();$('txid').value='';records=[];render();
+ }catch(e){setStatus('Marking failed: '+e.message+'\nNothing was confirmed marked. You may retry the same txid safely.');}
+});
+window.addEventListener('pagehide',clearSecret);
+</script></body></html>
