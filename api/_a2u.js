@@ -225,4 +225,5 @@ function makePayoutHandler(config, depsOverride) {
   };
 }
 
-module.exports = { makePayoutHandler, executePayout, networkOf, amountString, validAmount };
+function executePayoutSerialized(args) { return serialized(() => executePayout(args)); }
+module.exports = { makePayoutHandler, executePayout, executePayoutSerialized, networkOf, amountString, validAmount };
