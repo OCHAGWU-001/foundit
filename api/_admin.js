@@ -142,8 +142,7 @@ function makeAdminStatusHandler(config, depsOverride) {
         alertWebhookConfigured: Boolean(String(env.ADMIN_ALERT_WEBHOOK_URL || '').trim()),
         storeConfigured: Boolean((depsOverride && depsOverride.store)
           ? depsOverride.store.configured
-          : (String(env.UPSTASH_REDIS_REST_URL || '').trim() &&
-             String(env.UPSTASH_REDIS_REST_TOKEN || '').trim())),
+          : require('./_store').storeConfigured(env)),
       },
       store: { configured: false, provider: null, mode: 'logs-only', network,
         queue: { total: null, byStatus: { pending: null, blocked: null, sent: null }, code: 'store_not_configured' } },

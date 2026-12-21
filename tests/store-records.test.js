@@ -428,13 +428,40 @@ test('docs + env example: exact separate Upstash Production/Preview setup', () =
   const envExample = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
   assert.match(envExample, /UPSTASH_REDIS_REST_URL=/);
   assert.match(envExample, /UPSTASH_REDIS_REST_TOKEN=/);
+  assert.match(envExample, /KV_REST_API_URL/);
+  assert.match(envExample, /KV_REST_API_TOKEN/);
   for (const f of ['README.md', 'SUBMISSION.md']) {
     const s = fs.readFileSync(path.join(root, f), 'utf8');
     assert.match(s, /UPSTASH_REDIS_REST_URL/);
     assert.match(s, /UPSTASH_REDIS_REST_TOKEN/);
+    assert.match(s, /KV_REST_API_URL/);
+    assert.match(s, /KV_REST_API_TOKEN/);
     assert.match(s, /separate/i);
     assert.match(s, /Production/);
     assert.match(s, /Preview/);
     assert.match(s, /logs-only/i);
   }
+});
+
+test('store accepts KV_REST_API_* aliases (Vercel Marketplace), UPSTASH_* wins, mixed pair works', async () => {
+  const kvEnv = { KV_REST_API_URL: 'https://fake-kv.upstash.io', KV_REST_API_TOKEN: 'test-token', VERCEL_ENV: 'production' };
+  assert.equal(storeConfigured(kvEnv), true);
+  assert.equal(storeConfigured({ KV_REST_API_URL: 'https://fake-kv.upstash.io' }), false);
+  assert.equal(storeConfigured({ KV_REST_API_URL: 'http://fake-kv.upstash.io', KV_REST_API_TOKEN: 't' }), false);
+  assert.equal(storeConfigured({ UPSTASH_REDIS_REST_URL: 'https://x.invalid', KV_REST_API_TOKEN: 't' }), true);
+  assert.equal(storeConfigured({ KV_REST_API_URL: 'https://x.invalid', UPSTASH_REDIS_REST_TOKEN: 't' }), true);
+  const redis = fakeRedis();
+  const store = createStore({ env: kvEnv, fetch: redis.fetchImpl });
+  assert.equal(store.configured, true);
+  assert.equal(store.status().mode, 'redis');
+  assert.equal(await store.setJSON('tag:FI-KV', { id: 'FI-KV' }), true);
+  assert.deepEqual(await store.getJSON('tag:FI-KV'), { id: 'FI-KV' });
+  assert.ok(redis.calls.length > 0);
+  assert.ok(redis.calls.every(c => String(c.url).startsWith('https://fake-kv.upstash.io')));
+  assert.ok(redis.calls.every(c => c.opts.headers.Authorization === 'Bearer test-token'));
+  const redis2 = fakeRedis();
+  const both = createStore({ env: { UPSTASH_REDIS_REST_URL: 'https://fake.upstash.io',
+    UPSTASH_REDIS_REST_TOKEN: 'test-token', ...kvEnv }, fetch: redis2.fetchImpl });
+  await both.setJSON('tag:FI-BOTH', { id: 'FI-BOTH' });
+  assert.ok(redis2.calls.every(c => String(c.url).startsWith('https://fake.upstash.io')));
 });
