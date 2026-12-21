@@ -82,3 +82,14 @@ test('automatic refund sends immediately when outgoing wallet ready, idempotent 
   assert.equal(seen.input.idempotencyKey,'refund-pay-1');
   assert.equal(seen.input.uid,'uid-1');
 });
+
+
+test('client refund fetch times out and restores the Approve button (no Approving hang)',()=>{
+ assert.match(app,/REFUND_TIMEOUT_MS=20000/);
+ assert.match(app,/AbortController/);
+ assert.match(app,/signal:ctrl\?ctrl\.signal:undefined/);
+ assert.match(app,/ensurePiAuthWithTimeout/);
+ assert.match(app,/Refund check timed out — still pending, not sent yet/);
+ assert.match(app,/finally\{\s*if\(b\.isConnected\)\{ b\.disabled=false; b\.textContent='Approve automatic refund'; \}/);
+ assert.equal((app.match(/fetch\('\/api\/payments\/refund-request'/g)||[]).length,1); // only inside refundFetch
+});

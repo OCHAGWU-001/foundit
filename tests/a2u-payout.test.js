@@ -9,7 +9,7 @@ const FROM = 'GOUTGOINGWALLETAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const TO = 'GRECIPIENTWALLETAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const config = { itemField: 'missionId', kind: 'mission_reward', memoLabel: 'Reward' };
 
-function fakeStellar({ balance = '10', submitImpl } = {}) {
+function fakeStellar({ balance = '10', submitImpl, loadImpl, feeImpl } = {}) {
   const calls = { signed: 0, submitted: 0, built: null };
   const stellar = {
     Keypair: { fromSecret: (s) => {
@@ -17,8 +17,8 @@ function fakeStellar({ balance = '10', submitImpl } = {}) {
       return { publicKey: () => FROM };
     } },
     Horizon: { Server: class {
-      async loadAccount() { return { balances: [{ asset_type: 'native', balance }] }; }
-      async fetchBaseFee() { return 100000; }
+      async loadAccount() { if (loadImpl) return loadImpl(); return { balances: [{ asset_type: 'native', balance }] }; }
+      async fetchBaseFee() { if (feeImpl) return feeImpl(); return 100000; }
       async submitTransaction(tx) {
         calls.submitted++;
         if (submitImpl) return submitImpl(tx);
@@ -169,4 +169,39 @@ test('amount above cap -> 400', async () => {
   const h = makePayoutHandler(config, { pi, stellar, env });
   const res = await run(h, { ...goodBody, amount: 5000 });
   assert.equal(res.statusCode, 400);
+});
+
+
+// --- Horizon timeouts: a hanging blockchain call must return a clear
+// blocker, never hang the refund/payout request (21 Dec 2026 hang). ---
+test('Horizon loadAccount hang -> 504 outgoing_wallet_horizon_timeout, nothing created', async () => {
+  const { stellar } = fakeStellar({ loadImpl: () => new Promise(() => {}) });
+  const { pi, calls } = fakePi();
+  const h = makePayoutHandler(config, { pi, stellar, env, horizonTimeoutMs: 20 });
+  const res = await run(h, goodBody);
+  assert.equal(res.statusCode, 504);
+  assert.equal(res.body.code, 'outgoing_wallet_horizon_timeout');
+  assert.equal(res.body.payoutSent, false);
+  assert.equal(calls.length, 0);
+});
+
+test('Horizon submitTransaction hang -> 504 payout_submit_timeout, resumable same key', async () => {
+  const { stellar, calls } = fakeStellar({ submitImpl: () => new Promise(() => {}) });
+  const { pi } = fakePi();
+  const h = makePayoutHandler(config, { pi, stellar, env, horizonTimeoutMs: 20 });
+  const res = await run(h, goodBody);
+  assert.equal(res.statusCode, 504);
+  assert.equal(res.body.code, 'payout_submit_timeout');
+  assert.equal(res.body.paymentId, 'pay_123');
+  assert.equal(calls.signed, 1);
+  assert.equal(calls.submitted, 1);
+});
+
+test('Horizon fetchBaseFee hang -> falls back to 0.01 Pi fee and still pays', async () => {
+  const { stellar } = fakeStellar({ feeImpl: () => new Promise(() => {}) });
+  const { pi } = fakePi();
+  const h = makePayoutHandler(config, { pi, stellar, env, horizonTimeoutMs: 20 });
+  const res = await run(h, goodBody);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.payoutSent, true);
 });
