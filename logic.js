@@ -43,6 +43,38 @@
     return {ok:errors.length===0,errors};
   }
   function fundingAmount(reward){const r=Number(reward);return Math.round((r+r*FEE_RATE)*10000)/10000;}
+  // Voluntary PUBLIC Pi payout address (21 Dec 2026): while Pi outgoing
+  // (A2U) approval is blocked, a finder/refund recipient may voluntarily
+  // give their public wallet address so the operator can pay manually
+  // from the receiving (WRP) wallet. Strict Stellar StrKey validation:
+  // 'G' + 55 base32 chars (A-Z2-7), version byte 48, CRC16-XModem
+  // checksum — implemented here so client and server share it with no
+  // extra dependency. Secret seeds ('S...'), muxed ('M...'), lowercase
+  // and malformed strings are rejected. NEVER ask for a seed/passphrase.
+  const B32='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  function isValidPayoutAddress(v){
+    const s=typeof v==='string'?v.trim():'';
+    if(!/^G[A-Z2-7]{55}$/.test(s)) return false;
+    const bytes=[]; let bits=0, acc=0;
+    for(const ch of s){
+      acc=(acc<<5)|B32.indexOf(ch); bits+=5;
+      if(bits>=8){ bits-=8; bytes.push((acc>>bits)&255); }
+    }
+    if(bytes.length!==35||bytes[0]!==48) return false;
+    let crc=0;
+    for(let i=0;i<33;i++){
+      crc^=bytes[i]<<8;
+      for(let j=0;j<8;j++) crc=(crc&0x8000)?(((crc<<1)^0x1021)&0xffff):((crc<<1)&0xffff);
+    }
+    return crc===(bytes[33]|(bytes[34]<<8));
+  }
+  // Returns null when absent/valid, else a user-safe error (never echoes
+  // the submitted value back, so a pasted seed is not reflected/stored).
+  function payoutAddressError(v){
+    if(v===undefined||v===null||String(v).trim()==='') return null;
+    return isValidPayoutAddress(v)?null:
+      'That is not a valid public Pi address. It must start with G and be 56 characters — public address only, NEVER your seed phrase/passphrase.';
+  }
   // tag lifecycle: active -> found -> handover -> returned -> rewarded ; active<->paused ; any->revoked
   const TRANSITIONS={active:['found','paused','revoked'],paused:['active','revoked'],found:['handover','active','revoked'],handover:['returned','found'],returned:['rewarded'],rewarded:[],revoked:[]};
   function canTransition(from,to){return (TRANSITIONS[from]||[]).includes(to);}
@@ -175,5 +207,5 @@
     if(opts.inPiBrowser) return {authLabel,showWebSignIn:false,banner:'Inside Pi Browser ('+network+') — tap Sign in with Pi to verify your account.'+(opts.savedUsername?' Saved username is not signed in yet.':'')};
     return {authLabel,showWebSignIn:true,banner:'Regular browser ('+network+') — demo flow here; use Sign in with Pi ('+network+' web), or open the app in Pi Browser for payments.'};
   }
-  return {networkSwitcher,isSandboxHost,isPiNetHost,detectPiBrowserContext,authUiState,MAINNET_PINET_HOST,TESTNET_PINET_HOST,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,canDeleteLocalTag,refundOnDelete,publicTagView,mergeTags,mergeFoundReports,mergeRefunds};
+  return {networkSwitcher,isSandboxHost,isPiNetHost,detectPiBrowserContext,authUiState,MAINNET_PINET_HOST,TESTNET_PINET_HOST,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,isValidPayoutAddress,payoutAddressError,canTransition,canDeleteLocalTag,refundOnDelete,publicTagView,mergeTags,mergeFoundReports,mergeRefunds};
 });

@@ -138,12 +138,12 @@ test('queue: idempotent enqueue, conflict refusal, attempts/status/counts, uid s
   assert.equal(blocked.record.attempts, 1);
   assert.ok(blocked.record.lastAttemptAt);
   let counts = await queueCounts(store);
-  assert.deepEqual(counts, { total: 1, byStatus: { pending: 0, blocked: 1, sent: 0 }, code: null });
+  assert.deepEqual(counts, { total: 1, byStatus: { pending: 0, blocked: 1, sent: 0, manual_sent: 0 }, code: null });
   const sent = await updateQueueRecord(store, 'refund-pay-1',
     { status: 'sent', code: 'refund_sent_automatic', payoutPaymentId: 'pay-2', txid: 'tx-2' });
   assert.ok(sent.record.sentAt);
   counts = await queueCounts(store);
-  assert.deepEqual(counts.byStatus, { pending: 0, blocked: 0, sent: 1 });
+  assert.deepEqual(counts.byStatus, { pending: 0, blocked: 0, sent: 1, manual_sent: 0 });
   const pub = publicQueueRecord(sent.record);
   assert.equal(pub.payoutPaymentId, 'pay-2');
   assert.equal(pub.refundPaymentId, 'pay-2');
@@ -379,7 +379,7 @@ test('refund queue + own refunds GET; admin payout queued; admin status counts',
   assert.equal(r.body.config.storeConfigured, true);
   assert.equal(r.body.store.configured, true);
   assert.equal(r.body.store.mode, 'redis');
-  assert.deepEqual(r.body.store.queue.byStatus, { pending: 0, blocked: 1, sent: 1 });
+  assert.deepEqual(r.body.store.queue.byStatus, { pending: 0, blocked: 1, sent: 1, manual_sent: 0 });
   assert.doesNotMatch(JSON.stringify(r.body), /uid-owner|uid-finder|test-token/);
 
   const offStatus = makeAdminStatusHandler({ app: 'FoundIt' }, {

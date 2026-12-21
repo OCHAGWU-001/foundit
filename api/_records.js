@@ -20,6 +20,7 @@ const L = require('../logic');
 const {
   createStore, hashUid, safePart, publicQueueRecord,
   enqueueQueueRecord, updateQueueRecord, listQueueForRecipient, withStoreLock,
+  getPayoutAddress, setPayoutAddress,
 } = require('./_store');
 const { rateLimited, tooMany, bodyRejected } = require('./_pi');
 // Abuse caps (shared free Redis): bounded tags per owner and finder
@@ -93,12 +94,17 @@ function ownerTagView(tag) {
 }
 function reportView(report, role) {
   if (!report) return null;
-  return {
+  // Allowlist: finderUid/ownerUid and the finder's voluntary private
+  // payoutAddress never leave the server. The finder themself only sees
+  // that an address is on file; the owner sees coarse city/message only.
+  const view = {
     id: report.id, tagCode: report.tagCode, city: report.city,
     message: report.message, handover: report.handover,
     status: report.status, role: role || null,
     createdAt: report.createdAt || null, updatedAt: report.updatedAt || null,
   };
+  if (role === 'finder') view.payoutAddressSet = Boolean(report.payoutAddress);
+  return view;
 }
 async function loadTag(ctx, code) {
   if (!ctx.store.configured) return null;
@@ -324,6 +330,12 @@ function makeFoundReportsHandler(depsOverride) {
       const handover = HANDOVER_OPTIONS.includes(body.handover) ? body.handover : HANDOVER_OPTIONS[0];
       const v = L.validateFoundReport({ code, city, message });
       if (!v.ok) return ctx.json(res, 400, { error: v.errors.join(' ') });
+      // Optional voluntary PUBLIC payout address for manual payout while
+      // Pi outgoing approval is blocked. Private/admin only; a seed or
+      // malformed value is rejected and never stored or echoed.
+      const addressError = L.payoutAddressError(body.payoutAddress);
+      if (addressError) return ctx.json(res, 400, { error: addressError, code: 'invalid_payout_address' });
+      const payoutAddress = body.payoutAddress ? String(body.payoutAddress).trim() : null;
       const cityError = coarseCityError(city);
       if (cityError) return ctx.json(res, 400, { error: cityError });
       if (!ctx.store.configured) {
@@ -349,6 +361,14 @@ function makeFoundReportsHandler(depsOverride) {
         .update(`${me.uid}|${code}`).digest('hex').slice(0, 20);
       const existing = await ctx.store.getJSON(reportKey(ctx.store, id));
       if (existing) {
+        // Duplicate report: still let the finder add/correct their
+        // voluntary payout address (private fields only).
+        if (payoutAddress && payoutAddress !== existing.payoutAddress) {
+          existing.payoutAddress = payoutAddress;
+          existing.updatedAt = at;
+          await ctx.store.setJSON(reportKey(ctx.store, id), existing).catch(() => {});
+          await setPayoutAddress(ctx.store, me.uid, payoutAddress).catch(() => {});
+        }
         return ctx.json(res, 200, { ok: true, stored: true, finderCaptured: true, duplicate: true, report: reportView(existing, 'finder') });
       }
       const reportCount = await ctx.store.indexCount(ctx.store.key('index', 'tag-reports', code));
@@ -358,7 +378,11 @@ function makeFoundReportsHandler(depsOverride) {
       const report = {
         id, tagCode: code, finderUid: String(me.uid), ownerUid: String(tag.ownerUid || ''),
         city, message, handover, status: 'submitted', createdAt: at, updatedAt: at,
+        payoutAddress,
       };
+      if (payoutAddress) {
+        await setPayoutAddress(ctx.store, me.uid, payoutAddress).catch(() => {});
+      }
       await ctx.store.putRecord(reportKey(ctx.store, id), report, [
         ctx.store.key('index', 'tag-reports', code),
         ctx.store.key('index', 'owner-reports', hashUid(tag.ownerUid)),
@@ -444,10 +468,29 @@ function makeConfirmHandoverHandler(depsOverride) {
           id: idempotencyKey, kind: 'reward_payout', amount, itemId: code, tagCode: code,
           paymentId: tag.funding && tag.funding.paymentId, network: store.network,
           uid: String(report.finderUid),
+          payoutAddress: report.payoutAddress ||
+            await getPayoutAddress(store, report.finderUid),
         });
       } catch (e) {
         if (e.code === 'queue_idempotency_conflict') throw e;
         queued = { stored: false, record: null, code: e.code || 'store_unavailable' };
+      }
+      if (queued.record && queued.record.status === 'manual_sent') {
+        // Paid manually from the receiving (WRP) wallet: terminal, the
+        // automatic payout must never execute for this tag again.
+        if (tag.status !== 'rewarded') {
+          const at = new Date(ctx.now()).toISOString();
+          tag.status = 'rewarded'; tag.rewardStatus = 'reward_paid_manual';
+          tag.rewardCode = null; tag.updatedAt = at;
+          report.status = 'rewarded'; report.updatedAt = at;
+          await saveTag(ctx, tag).catch(() => {});
+          await store.setJSON(reportKey(store, report.id), report).catch(() => {});
+        }
+        return ctx.json(res, 200, { ok: true, stored: true, payoutSent: true,
+          alreadySent: true, paidManual: true,
+          status: 'reward_paid_manual', tagCode: code, amount,
+          txid: queued.record.txid, queue: publicQueueRecord(queued.record),
+          note: 'Finder reward was paid manually. It cannot be paid twice.' });
       }
       if (queued.record && queued.record.status === 'sent') {
         return ctx.json(res, 200, { ok: true, stored: true, payoutSent: true, alreadySent: true,
@@ -534,7 +577,9 @@ function makeOwnRefundsHandler(depsOverride) {
       const records = await listQueueForRecipient(ctx.store, me.uid, 'refund');
       const refunds = records.map(r => Object.assign(publicQueueRecord(r), {
         title: r.tagCode || r.itemId,
-        refundStatus: r.status === 'sent' ? 'refund_sent_automatic' : 'requested_pending_operator_payout',
+        refundStatus: r.status === 'sent' ? 'refund_sent_automatic'
+          : r.status === 'manual_sent' ? 'refund_paid_manual'
+          : 'requested_pending_operator_payout',
       }));
       return ctx.json(res, 200, { ok: true, stored: true, refunds });
     } catch (e) { return ctx.json(res, e.status || 500, { error: e.message, code: e.code || undefined }); }

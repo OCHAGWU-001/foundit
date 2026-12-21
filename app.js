@@ -9,7 +9,7 @@ let tags = JSON.parse(localStorage.getItem('fi_tags')||'null') || seed;
 let refundRequests = JSON.parse(localStorage.getItem('fi_refund_requests')||'[]');
 if(!Array.isArray(refundRequests)) refundRequests=[];
 const saveRefunds=()=>localStorage.setItem('fi_refund_requests',JSON.stringify(refundRequests));
-const REFUND_LABELS={requested_pending_operator_payout:'Refund approved — automatic payout pending outgoing wallet. Not sent yet.',refund_sent_automatic:'Refund sent automatically ✓',requested_payment_unverified:'Refund requested — operator must verify the original payment first. Not sent yet.',no_refund_demo:'Demo — no real Pi paid, no refund needed.'};
+const REFUND_LABELS={requested_pending_operator_payout:'Refund approved — automatic payout pending outgoing wallet. Not sent yet.',refund_sent_automatic:'Refund sent automatically ✓',refund_paid_manual:'Refund paid manually ✓',requested_payment_unverified:'Refund requested — operator must verify the original payment first. Not sent yet.',no_refund_demo:'Demo — no real Pi paid, no refund needed.'};
 
 // Refund requests must never hang the UI (Isaac, 21 Dec 2026: the
 // "Approving…" button stuck forever). Every refund fetch and the Pi
@@ -40,12 +40,14 @@ document.addEventListener('click',async e=>{
   b.disabled=true; b.textContent='Approving…';
   try{
     if(!await ensurePiAuthWithTimeout()){ refundNotice('Pi sign-in is required — refund still pending, not sent yet.'); return; }
-    const res=await refundFetch({itemId:r.itemId,paymentId:r.paymentId,amount:r.amount});
+    const payoutAddress=voluntaryPayoutAddress();
+    if(payoutAddress===false){ refundNotice(L.payoutAddressError(document.querySelector('#payoutAddressInput')?.value)); return; }
+    const res=await refundFetch({itemId:r.itemId,paymentId:r.paymentId,amount:r.amount,...(payoutAddress?{payoutAddress}:{})});
     const data=await res.json().catch(()=>({}));
     if(data.refundStatus) r.status=data.refundStatus;
     if(data.txid) r.txid=data.txid;
     saveRefunds(); renderProfile();
-    refundNotice(data.refundSent?'Refund sent automatically ✓':(REFUND_LABELS[r.status]||data.note||'Refund still pending — not sent yet. Tap Approve automatic refund to retry safely; it cannot double-pay.'));
+    refundNotice(data.refundSent?(data.paidManual?'Refund paid manually ✓':'Refund sent automatically ✓'):(REFUND_LABELS[r.status]||data.note||'Refund still pending — not sent yet. Tap Approve automatic refund to retry safely; it cannot double-pay.'));
   }catch(err){
     if(r.status!=='refund_sent_automatic') r.status='requested_pending_operator_payout';
     saveRefunds();
@@ -147,11 +149,39 @@ function render(){
   document.querySelectorAll('[data-print]').forEach(b=>b.onclick=()=>printTag(b.dataset.print));
   renderProfile();
 }
+// Voluntary public payout address (manual payout while Pi outgoing
+// approval is blocked): read from the profile field, validated locally,
+// sent only to the authenticated server endpoint / refund request, and
+// never persisted on this device or shown to anyone else.
+function voluntaryPayoutAddress(){
+  const el=document.querySelector('#payoutAddressInput');
+  const v=el?el.value.trim():'';
+  if(!v) return null;
+  return L.isValidPayoutAddress(v)?v:false;
+}
+document.addEventListener('click',async e=>{
+  const save=e.target.closest&&e.target.closest('[data-save-payout-address]');
+  const clear=e.target.closest&&e.target.closest('[data-clear-payout-address]');
+  if(!save&&!clear) return;
+  const payoutAddress=clear?null:voluntaryPayoutAddress();
+  if(payoutAddress===false) return toast(L.payoutAddressError(document.querySelector('#payoutAddressInput')?.value));
+  if(!clear&&!payoutAddress) return toast('Enter your public Pi address (starts with G) first — never your seed phrase.');
+  if(!await ensurePiAuthWithTimeout().catch(()=>false)) return toast('Sign in with Pi first so the address is tied to your account privately.');
+  try{
+    const {res,data}=await apiFetch('/api/payout-address',{method:'POST',
+      body:clear?{action:'clear'}:{payoutAddress}});
+    if(res.ok&&data.stored){
+      const el=document.querySelector('#payoutAddressInput'); if(el)el.value='';
+      toast(clear?'Payout address removed.':'Public payout address saved privately ✓ It is never shown publicly or to item owners.');
+    } else toast(data.error||data.note||'Payout address was not stored. Please retry.');
+  }catch(err){ toast('Payout address was not stored — please retry.'); }
+});
 function renderProfile(){
   const returned=tags.filter(t=>t.status==='rewarded').length;
-  const refundsHtml=refundRequests.length?`<h3>My refund requests</h3>`+refundRequests.map(r=>`<p class="muted">Tag ${esc(r.title)} · ${r.amount} Pi · ${esc(REFUND_LABELS[r.status]||r.status)}${r.status==='requested_pending_operator_payout'&&r.paymentId?` <button class="btn small" data-approve-refund="${esc(r.id)}">Approve automatic refund</button>`:''}</p>`).join(''):'';
+  const refundsHtml=refundRequests.length?`<h3>My refund requests</h3>`+refundRequests.map(r=>`<p class="muted">Tag ${esc(r.title)} · ${r.amount} Pi · ${esc(REFUND_LABELS[r.status]||r.status)}${r.txid?` · tx ${esc(String(r.txid).slice(0,12))}…`:''}${r.status==='requested_pending_operator_payout'&&r.paymentId?` <button class="btn small" data-approve-refund="${esc(r.id)}">Approve automatic refund</button>`:''}</p>`).join(''):'';
+  const payoutAddressHtml=`<h3>Manual payout address (optional)</h3><p class="muted">Voluntary: while automatic payouts are being approved, the operator can pay your finder reward/refund manually to your <strong>public</strong> Pi address. Stored privately, never shown publicly or to item owners. NEVER enter your seed phrase/passphrase.</p><label>Public Pi address<input id="payoutAddressInput" placeholder="G…" maxlength="56" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><p><button class="btn small" data-save-payout-address>Save payout address privately</button> <button class="btn small ghost" data-clear-payout-address>Remove</button></p>`;
  $('#profileBox').innerHTML=(user?`<p><strong>@${esc(user.username)}</strong>${authVerified?' · signed in with Pi':' · saved username — not signed in yet'}</p><p class="muted">${tags.length} tags · ${returned} items returned & rewarded. Trust grows with every honest handover.</p>`
-  :`<p class="muted">Sign in with Pi inside Pi Browser to own tags and claim rewards. Finders sign in with Pi so their reward can be paid to them — owners still see only city + message. We will NEVER ask your passphrase, OTP or password.</p>`)+refundsHtml;
+  :`<p class="muted">Sign in with Pi inside Pi Browser to own tags and claim rewards. Finders sign in with Pi so their reward can be paid to them — owners still see only city + message. We will NEVER ask your passphrase, OTP or password.</p>`)+refundsHtml+payoutAddressHtml;
 }
 function printTag(id){
   const t=tags.find(x=>x.id===id); if(!t)return;
@@ -181,7 +211,7 @@ function openTag(id){
     if(!inPiBrowser){ t.status='rewarded'; save(); render(); openTag(id); toast('Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)'); return; }
     if(!await ensurePiAuthWithTimeout().catch(()=>false)){ toast('Pi sign-in is required to release the finder reward.'); return; }
     const data=await confirmHandover(t);
-    if(data&&data.payoutSent){ t.status='rewarded'; toast('Returned ✓ Finder reward sent in Pi 🎉'); }
+    if(data&&data.payoutSent){ t.status='rewarded'; toast(data.paidManual?'Returned ✓ Finder reward paid manually 🎉':'Returned ✓ Finder reward sent in Pi 🎉'); }
     else if(data&&data.status==='pending_blocked'){ t.status='returned'; toast('Returned ✓ Finder reward queued — pending: '+(data.code||'outgoing wallet not ready')+'. Confirm again to retry; it cannot double-pay.'); }
     else { toast('Reward release could not be confirmed — nothing was paid. Please retry.'); }
     save(); render(); openTag(id); syncFromServer();
@@ -198,7 +228,9 @@ function openTag(id){
     if(refund.refundNeeded && refund.paymentId && inPiBrowser){
       let refundAuth=false; try{ refundAuth=await ensurePiAuthWithTimeout(); }catch(e){ refundAuth=false; } if(!refundAuth) return toast('Pi sign-in is required to request this refund. Tag not deleted.');
       try{
-        const res=await refundFetch({itemId:t.code,paymentId:refund.paymentId,amount:refund.amount});
+        const payoutAddress=voluntaryPayoutAddress();
+        if(payoutAddress===false) return toast(L.payoutAddressError(document.querySelector('#payoutAddressInput')?.value));
+        const res=await refundFetch({itemId:t.code,paymentId:refund.paymentId,amount:refund.amount,...(payoutAddress?{payoutAddress}:{})});
         if(res.ok){ const data=await res.json(); status=data.refundStatus||status; if(data.txid)refund.txid=data.txid; }
         else if([400,401,403].includes(res.status)){ const data=await res.json().catch(()=>({})); return toast('Refund request rejected: '+(data.error||res.status)+'. Tag not deleted.'); }
         else status='requested_payment_unverified';
@@ -230,6 +262,12 @@ $('#foundForm').addEventListener('submit',async e=>{
   e.preventDefault();
   const r=Object.fromEntries(new FormData(e.target).entries());
   r.code=L.normaliseCode(r.code);
+  if(r.payoutAddress&&!String(r.payoutAddress).trim()) delete r.payoutAddress;
+  if(r.payoutAddress){
+    r.payoutAddress=String(r.payoutAddress).trim();
+    const addressError=L.payoutAddressError(r.payoutAddress);
+    if(addressError){$('#foundMsg').textContent=addressError;return;}
+  }
   const v=L.validateFoundReport(r);
   if(!v.ok){$('#foundMsg').textContent=v.errors.join(' ');return;}
   const t=tags.find(x=>x.code===r.code);

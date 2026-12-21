@@ -22,7 +22,11 @@
 const crypto = require('crypto');
 
 const STORE_TIMEOUT_MS = 3000;
-const QUEUE_STATUSES = ['pending', 'blocked', 'sent'];
+const QUEUE_STATUSES = ['pending', 'blocked', 'sent', 'manual_sent'];
+// Terminal statuses: automatic payout/refund retries must never execute
+// again once either is reached (manual_sent = operator paid manually
+// from the receiving/WRP wallet while Pi outgoing approval is blocked).
+const TERMINAL_QUEUE_STATUSES = ['sent', 'manual_sent'];
 // Hard cap on any single index listing: SMEMBERS+MGET of an unbounded set
 // would burn shared Upstash bandwidth/commands and balloon the response.
 // SSCAN pages up to this many members; beyond it the listing is partial
@@ -210,9 +214,12 @@ function createStore(deps) {
 }
 
 // ---- Refund/payout queue -------------------------------------------------
-// One record per idempotencyKey. `uid` is the payout recipient and is
-// server-only: it stays in Redis so a retry can pay the right Pioneer,
-// and is stripped by publicQueueRecord for client/admin output.
+// One record per idempotencyKey. `uid` is the payout recipient and
+// `payoutAddress` their voluntarily supplied PUBLIC Pi address; both are
+// server-only: they stay in Redis so a retry/manual payment can pay the
+// right Pioneer, and are stripped by publicQueueRecord for client and
+// admin-status output. The ONLY outbound path for payoutAddress is the
+// dedicated ADMIN_SECRET manual-pay queue endpoint (api/_manual.js).
 function queueKey(store, id) { return store.key('queue', safePart(id, 96)); }
 // Only indexes that are actually read: status (admin counts) and recipient
 // (own refunds). The old global queue / queue-item sets were write-only
@@ -242,7 +249,33 @@ function publicQueueRecord(record) {
     updatedAt: record.updatedAt || null,
     lastAttemptAt: record.lastAttemptAt || null,
     sentAt: record.sentAt || null,
+    manualSentAt: record.manualSentAt || null,
+    paidManual: record.status === 'manual_sent',
   };
+}
+// Private recipient payout-address registry, keyed by hashed uid (the raw
+// uid/address never appear in a Redis key). Written only from an
+// authenticated Pi session (/me uid) or a verified finder/refund flow.
+function payoutAddressKey(store, uid) {
+  return store.key('payout-address', hashUid(uid));
+}
+async function getPayoutAddress(store, uid) {
+  if (!store || !store.configured || !uid) return null;
+  const rec = await store.getJSON(payoutAddressKey(store, uid)).catch(() => null);
+  return rec && /^G[A-Z2-7]{55}$/.test(String(rec.payoutAddress || ''))
+    ? rec.payoutAddress : null;
+}
+async function setPayoutAddress(store, uid, payoutAddress) {
+  if (!store || !store.configured || !uid) return false;
+  const at = new Date(store.now()).toISOString();
+  if (!payoutAddress) {
+    await store.command('DEL', payoutAddressKey(store, uid));
+    return true;
+  }
+  await store.setJSON(payoutAddressKey(store, uid), {
+    uid: String(uid), payoutAddress: String(payoutAddress), updatedAt: at,
+  });
+  return true;
 }
 async function getQueueRecord(store, id) {
   if (!store || !store.configured) return null;
@@ -268,6 +301,11 @@ async function enqueueQueueRecord(store, input) {
     network: input.network || store.network,
     code: input.code || null,
     uid: input.uid ? String(input.uid) : null,
+    // Private: only a shape-valid public address is ever stored (callers
+    // run the full checksum validation in logic.js first).
+    payoutAddress: /^G[A-Z2-7]{55}$/.test(String(input.payoutAddress || ''))
+      ? String(input.payoutAddress) : null,
+    manualSentAt: null,
     createdAt: at,
     updatedAt: at,
     lastAttemptAt: null,
@@ -290,6 +328,15 @@ async function enqueueQueueRecord(store, input) {
     throw Object.assign(new Error('Idempotency key already used for a different payout. Refusing to pay twice.'),
       { status: 409, code: 'queue_idempotency_conflict' });
   }
+  // Recipient supplied/corrected their voluntary public address on a
+  // retry: refresh the private field on a non-terminal record only.
+  // Terminal (sent/manual_sent) records are immutable here.
+  if (record.payoutAddress && record.payoutAddress !== existing.payoutAddress &&
+      !TERMINAL_QUEUE_STATUSES.includes(existing.status)) {
+    const updated = await updateQueueRecord(store, record.id,
+      { payoutAddress: record.payoutAddress }).catch(() => null);
+    if (updated && updated.record) return { stored: true, created: false, record: updated.record };
+  }
   // No index backfill here: every caller runs updateQueueRecord next,
   // which re-adds the status/recipient indexes. Skipping it saves up to
   // 4 commands on every idempotent retry/duplicate confirm.
@@ -306,7 +353,8 @@ async function updateQueueRecord(store, id, patch, opts) {
     next.attempts = (Number(existing.attempts) || 0) + 1;
     next.lastAttemptAt = at;
   }
-  if (next.status === 'sent' && !next.sentAt) next.sentAt = at;
+  if (TERMINAL_QUEUE_STATUSES.includes(next.status) && !next.sentAt) next.sentAt = at;
+  if (next.status === 'manual_sent' && !next.manualSentAt) next.manualSentAt = at;
   const commands = [['SET', key, JSON.stringify(next)]];
   if (existing.status !== next.status) {
     commands.push(['SREM', store.key('index', 'queue-status', existing.status), key]);
@@ -317,7 +365,7 @@ async function updateQueueRecord(store, id, patch, opts) {
 }
 async function queueCounts(store) {
   if (!store || !store.configured) {
-    return { total: null, byStatus: { pending: null, blocked: null, sent: null }, code: 'store_not_configured' };
+    return { total: null, byStatus: { pending: null, blocked: null, sent: null, manual_sent: null }, code: 'store_not_configured' };
   }
   const counts = await store.pipeline(QUEUE_STATUSES.map(st =>
     ['SCARD', store.key('index', 'queue-status', st)]));
@@ -329,6 +377,52 @@ async function queueCounts(store) {
   const total = QUEUE_STATUSES.every(st => byStatus[st] !== null)
     ? QUEUE_STATUSES.reduce((sum, st) => sum + byStatus[st], 0) : null;
   return { total, byStatus, code: null };
+}
+async function listQueueByStatus(store, status, limit) {
+  if (!store || !store.configured || !QUEUE_STATUSES.includes(status)) return [];
+  const records = await store.listRecords(
+    store.key('index', 'queue-status', status), limit || 100);
+  return records
+    .filter(r => r && r.status === status)
+    .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+// Manual-paid marking (operator paid from the receiving/WRP wallet while
+// Pi outgoing approval is blocked). Caller MUST hold the payout lock
+// (withStoreLock 'payout') so this can never race an automatic payout.
+// pending/blocked -> manual_sent only, exact amount, txid recorded.
+// sent/manual_sent are terminal: same txid = idempotent success, a
+// different txid = conflict, never a second payment state.
+async function markQueueManualSent(store, input) {
+  if (!store || !store.configured) {
+    throw storeError('store_not_configured', 'Server store is not configured; manual marking is unavailable.');
+  }
+  const existing = await getQueueRecord(store, input.id);
+  if (!existing) {
+    throw Object.assign(new Error('No payout queue record for that idempotencyKey.'),
+      { status: 404, code: 'queue_record_not_found' });
+  }
+  if (Math.abs(Number(existing.amount) - Number(input.amount)) > 1e-7) {
+    throw Object.assign(new Error('Amount does not exactly match the queued payout amount. Refusing to mark.'),
+      { status: 409, code: 'manual_amount_mismatch' });
+  }
+  if (TERMINAL_QUEUE_STATUSES.includes(existing.status)) {
+    if (String(existing.txid || '').toLowerCase() === String(input.txid).toLowerCase()) {
+      return { stored: true, record: existing, alreadyTerminal: true };
+    }
+    throw Object.assign(new Error('This payout is already sent; a different txid cannot replace it.'),
+      { status: 409, code: 'manual_already_sent_conflict' });
+  }
+  if (!['pending', 'blocked'].includes(existing.status)) {
+    throw Object.assign(new Error(`Queue record in status ${existing.status} cannot be marked manual_sent.`),
+      { status: 409, code: 'manual_transition_refused' });
+  }
+  const updated = await updateQueueRecord(store, existing.id, {
+    status: 'manual_sent', code: 'manual_payout_sent', txid: String(input.txid).toLowerCase(),
+  });
+  if (!updated.stored || !updated.record) {
+    throw storeError('store_unavailable', 'Server store is unavailable.');
+  }
+  return { stored: true, record: updated.record, alreadyTerminal: false };
 }
 async function listQueueForRecipient(store, uid, kind) {
   if (!store || !store.configured || !uid) return [];
@@ -388,7 +482,9 @@ async function withStoreLock(store, name, fn, opts) {
 module.exports = {
   createStore, storeConfigured, storeEnv, networkOf, hashUid, safePart,
   queueKey, publicQueueRecord, getQueueRecord, enqueueQueueRecord,
-  updateQueueRecord, queueCounts, listQueueForRecipient, withStoreLock,
-  STORE_TIMEOUT_MS, QUEUE_STATUSES, MAX_LIST_RECORDS,
+  updateQueueRecord, queueCounts, listQueueForRecipient, listQueueByStatus,
+  markQueueManualSent, getPayoutAddress, setPayoutAddress, payoutAddressKey,
+  withStoreLock,
+  STORE_TIMEOUT_MS, QUEUE_STATUSES, TERMINAL_QUEUE_STATUSES, MAX_LIST_RECORDS,
   PAYOUT_LOCK_TTL_MS, PAYOUT_LOCK_WAIT_MS,
 };

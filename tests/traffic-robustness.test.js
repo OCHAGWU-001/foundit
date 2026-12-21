@@ -184,7 +184,7 @@ test('queue writes: only read indexes, repeat enqueue is 2 commands, counts pipe
   assert.equal(again.created, false);
   assert.deepEqual(redis.calls, ['SET', 'GET']); // no index backfill pipeline
   const counts = await queueCounts(store);
-  assert.deepEqual(counts, { total: 1, byStatus: { pending: 1, blocked: 0, sent: 0 }, code: null });
+  assert.deepEqual(counts, { total: 1, byStatus: { pending: 1, blocked: 0, sent: 0, manual_sent: 0 }, code: null });
 });
 
 test('payout lock: waiter proceeds after release, timeout is retryable 409, release is token-checked', async () => {

@@ -45,6 +45,7 @@
     <label>City where found (city only)<input name="city" required placeholder="Lagos"></label></div>
     <label>Message to owner<textarea name="message" rows="3" required placeholder="Found your bag at the airport taxi rank. It's safe with staff at the desk…"></textarea></label>
     <label>Safe handover idea<select name="handover"><option>Public place / staff desk</option><option>Police / lost-property office</option><option>Hotel / airport desk</option><option>Courier arranged by owner</option></select></label>
+    <label>Your public Pi payout address (optional, voluntary)<input name="payoutAddress" placeholder="G…" maxlength="56" autocomplete="off" autocapitalize="characters" spellcheck="false"><small>Only if you want: while automatic payouts are being approved, the operator can pay your reward manually to this <strong>public</strong> address (starts with G). It is stored privately — never shown to the owner or publicly. NEVER enter your seed phrase/passphrase.</small></label>
     <button class="btn primary wide" type="submit">Send private message to owner</button>
     <p id="foundMsg" role="status"></p>
   </form>
