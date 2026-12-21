@@ -28,6 +28,9 @@ document.addEventListener('click',async e=>{
 });
 
 let user = JSON.parse(localStorage.getItem('fi_user')||'null');
+const sandbox=L.isSandboxHost(location.hostname,location.search);
+let inPiBrowser=L.detectPiBrowserContext({hostname:location.hostname,referrer:document.referrer,ancestorOrigins:Array.from(location.ancestorOrigins||[]),userAgent:navigator.userAgent});
+let authVerified=false;
 let accessToken = null;
 const save=()=>localStorage.setItem('fi_tags',JSON.stringify(tags));
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),3600);}
@@ -54,7 +57,7 @@ function render(){
 function renderProfile(){
   const returned=tags.filter(t=>t.status==='rewarded').length;
   const refundsHtml=refundRequests.length?`<h3>My refund requests</h3>`+refundRequests.map(r=>`<p class="muted">Tag ${esc(r.title)} · ${r.amount} Pi · ${esc(REFUND_LABELS[r.status]||r.status)}${r.status==='requested_pending_operator_payout'&&r.paymentId?` <button class="btn small" data-approve-refund="${esc(r.id)}">Approve automatic refund</button>`:''}</p>`).join(''):'';
- $('#profileBox').innerHTML=(user?`<p><strong>@${esc(user.username)}</strong> · KYC-verified Pioneer</p><p class="muted">${tags.length} tags · ${returned} items returned & rewarded. Trust grows with every honest handover.</p>`
+ $('#profileBox').innerHTML=(user?`<p><strong>@${esc(user.username)}</strong>${authVerified?' · signed in with Pi':' · saved username — not signed in yet'}</p><p class="muted">${tags.length} tags · ${returned} items returned & rewarded. Trust grows with every honest handover.</p>`
   :`<p class="muted">Sign in with Pi inside Pi Browser to own tags and claim rewards. Finders can message without an account. We will NEVER ask your passphrase, OTP or password.</p>`)+refundsHtml;
 }
 function printTag(id){
@@ -81,7 +84,7 @@ function openTag(id){
   if(t.status==='active') btn('Pause tag',()=>{t.status='paused';save();render();openTag(id);toast('Tag paused');});
   if(t.status==='paused') btn('Reactivate tag',()=>{t.status='active';save();render();openTag(id);toast('Tag active ✓');},true);
   if(t.status==='found') btn('Arrange safe handover',()=>{t.status='handover';save();render();openTag(id);toast('Handover arranged — public place only');},true);
-  if(t.status==='handover') btn('Confirm item returned & release reward',async()=>{await payout(t);t.status=window.Pi?'reward_pending_payout':'rewarded';save();render();openTag(id);toast(window.Pi?'Returned ✓ Reward queued — Pi is released automatically once the outgoing wallet is approved/funded.':'Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)');},true);
+  if(t.status==='handover') btn('Confirm item returned & release reward',async()=>{await payout(t);t.status=inPiBrowser?'reward_pending_payout':'rewarded';save();render();openTag(id);toast(inPiBrowser?'Returned ✓ Reward queued — Pi is released automatically once the outgoing wallet is approved/funded.':'Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)');},true);
   if(!['rewarded','revoked'].includes(t.status)) btn('Revoke tag',()=>{t.status='revoked';save();render();openTag(id);toast('Tag revoked');});
   if(L.canDeleteLocalTag(t,user?.username)) btn('Delete local tag',async ()=>{
     const refund=L.refundOnDelete(t,user?.username);
@@ -91,7 +94,7 @@ function openTag(id){
       : `Delete tag ${t.code} from this device? Its QR will no longer be managed here. ${refund.label}`;
     if(!confirm(ask)) return;
     let status=refund.status;
-    if(refund.refundNeeded && refund.paymentId && window.Pi){
+    if(refund.refundNeeded && refund.paymentId && inPiBrowser){
       if(!await ensurePiAuth()) return toast('Pi sign-in is required to request this refund. Tag not deleted.');
       try{
         const res=await fetch('/api/payments/refund-request',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${accessToken}`},body:JSON.stringify({itemId:t.code,paymentId:refund.paymentId,amount:refund.amount})});
@@ -130,8 +133,25 @@ $('#foundForm').addEventListener('submit',e=>{
 });
 
 // Pi SDK — real calls, graceful demo outside Pi Browser
-const sandbox = L.isSandboxHost(location.hostname, location.search);
-{const sw=L.networkSwitcher(sandbox);if(sandbox)document.title='[TESTNET] '+document.title;const b=document.createElement('div');b.style.cssText='background:'+(sandbox?'#7c3aed':'#4c1d95')+';color:#fff;text-align:center;padding:8px;font-weight:700';b.append(document.createTextNode(sw.label+' '));const a=document.createElement('a');a.href=sw.href;a.textContent=sw.linkText;a.style.cssText='color:#fff;text-decoration:underline';b.append(a);document.body.prepend(b);const sb=document.querySelector('#piSignInBtn');if(sb){sb.textContent=sw.signInLabel;sb.title='Sign in with your Pi account on '+sw.network+' (web, outside Pi Browser). Same Pi username; network is set by this separate app.';}}
+function updateAuthUi(){
+  const ui=L.authUiState({savedUsername:user&&user.username,verifiedUsername:authVerified&&user&&user.username,inPiBrowser,sandbox});
+  const ab=document.querySelector('#authBtn'); if(ab)ab.textContent=ui.authLabel;
+  const wb=document.querySelector('#piSignInBtn'); if(wb){wb.hidden=!ui.showWebSignIn;wb.style.display=ui.showWebSignIn?'':'none';}
+  const banner=document.querySelector('#modeBanner'); if(banner)banner.textContent=ui.banner;
+  return ui;
+}
+{const sw=L.networkSwitcher(sandbox);if(sandbox&&!document.title.startsWith('[TESTNET]'))document.title='[TESTNET] '+document.title;const b=document.createElement('div');b.className='networkBanner';b.style.cssText='background:'+(sandbox?'#7c3aed':'#4c1d95')+';color:#fff;text-align:center;padding:8px;font-weight:700';b.append(document.createTextNode(sw.label+' '));const a=document.createElement('a');a.href=sw.href;a.target=sw.target;a.rel='noopener';a.textContent=sw.linkText;a.style.cssText='color:#fff;text-decoration:underline';a.onclick=e=>{try{if(window.top&&window.top!==window){e.preventDefault();window.top.location.href=sw.href;}}catch(err){}};b.append(a);document.body.prepend(b);const sb=document.querySelector('#piSignInBtn');if(sb){sb.textContent=sw.signInLabel;sb.title='Sign in with your Pi account on '+sw.network+' (web, outside Pi Browser). Same Pi username; network is set by this separate app.';}updateAuthUi();}
+async function detectPiBrowser(){
+  if(inPiBrowser){updateAuthUi();return true;}
+  if(!window.Pi||!await initPi()){updateAuthUi();return false;}
+  try{
+    const checks=[];
+    if(Pi.getPiHostAppInfo)checks.push(Pi.getPiHostAppInfo().then(info=>/pi/i.test(String(info&&info.hostApp||''))));
+    if(Pi.nativeFeaturesList)checks.push(Pi.nativeFeaturesList().then(features=>Array.isArray(features)));
+    if(checks.length)inPiBrowser=await Promise.race([Promise.allSettled(checks).then(rs=>rs.some(r=>r.status==='fulfilled'&&r.value)),new Promise(r=>setTimeout(()=>r(false),1500))]);
+  }catch(e){}
+  updateAuthUi();return inPiBrowser;
+}
 let piInitPromise=null;
 function initPi(){
   if(!window.Pi) return Promise.resolve(false);
@@ -148,7 +168,7 @@ async function ensurePiAuth(){
   return authInFlight;
 }
 async function ensurePiAuthOnce(){
-  if(!window.Pi) return false;
+  if(!window.Pi||(!inPiBrowser&&!await detectPiBrowser())) return false;
   if(accessToken) return true;
   // A restored username is not an auth session: accessToken is memory-only,
   // so authenticate again before any payment after a reload.
@@ -161,13 +181,13 @@ async function ensurePiAuthOnce(){
     const data=res.ok?await res.json():null;
     user={username:data?.username||auth.user.username,uid:data?.uid||auth.user.uid};
     localStorage.setItem('fi_user',JSON.stringify(user));
-    $('#authBtn').textContent='@'+user.username; $('#modeBanner').textContent='Signed in with Pi ✓ Real Pi rewards enabled in Pi Browser.';
+    authVerified=true; updateAuthUi();
     renderProfile();
     return true;
-  }catch(e){ accessToken=null; console.warn('Pi authenticate',e); return false; }
+  }catch(e){ accessToken=null; authVerified=false; updateAuthUi(); console.warn('Pi authenticate',e); return false; }
 }
 async function signIn(){
-  if(!window.Pi) return toast('Open inside Pi Browser for real Pi sign-in. Demo mode active.');
+  if(!inPiBrowser&&!await detectPiBrowser()) return toast('Open inside Pi Browser for SDK sign-in, or use the web sign-in button here.');
   if(await ensurePiAuth()) toast('Welcome, Pioneer @'+user.username);
   else toast('Pi sign-in failed. Please try again in Pi Browser.');
 }
@@ -202,7 +222,7 @@ async function paymentPost(path,body){
 }
 async function fundReward(t){
   const amount=L.fundingAmount(t.reward);
-  if(!window.Pi){ toast(`Demo escrow simulated: ${amount} Pi (reward + 5% fee). Real funding in Pi Browser.`); return {ok:true,demo:true,amount}; }
+  if(!inPiBrowser){ toast(`Demo escrow simulated: ${amount} Pi (reward + 5% fee). Real funding in Pi Browser.`); return {ok:true,demo:true,amount}; }
   if(paymentInFlight){ toast('A Pi payment is already in progress — finish or cancel it first.'); return {ok:false}; }
   if(!await ensurePiAuth()){ toast('Pi sign-in is required to fund this reward. Tag not created.'); return {ok:false}; }
   paymentInFlight=true;
@@ -257,11 +277,11 @@ form.addEventListener('submit',async e=>{
   const t=Object.fromEntries(new FormData(form).entries()); t.reward=Number(t.reward);
   const v=L.validateTag(t);
   if(!v.ok){$('#formMsg').textContent=v.errors.join(' ');return;}
-  t.id='t-'+Date.now(); t.code=L.makeTagCode(); t.status='active'; t.demo=!window.Pi; t.created=new Date().toISOString().slice(0,10);
+  t.id='t-'+Date.now(); t.code=L.makeTagCode(); t.status='active'; t.demo=!inPiBrowser; t.created=new Date().toISOString().slice(0,10);
   const funding=await fundReward(t);
   if(!funding.ok){$('#formMsg').textContent='Funding not completed — tag not created.';return;}
   t.funding=funding;
-  t.demo=!window.Pi; t.owner=user?.username||null;
+  t.demo=!inPiBrowser; t.owner=user?.username||null;
   tags.unshift(t); save(); render(); form.reset(); fundingNote();
   $('#formMsg').textContent=`Tag ${t.code} created 🎉 Print the QR below and attach it.`;
   toast('Tag created ◎ Print & attach');
@@ -272,5 +292,5 @@ form.addEventListener('submit',async e=>{
 const pre=new URLSearchParams(location.search).get('tag');
 if(pre){ document.querySelector('#foundForm [name=code]').value=L.normaliseCode(pre); }
 drawQr($('#heroQr'),tagUrl('FI-DEMO42'),150);
-if(user)$('#authBtn').textContent='@'+user.username;
-render(); fundingNote(); initPi();
+updateAuthUi();
+render(); fundingNote(); detectPiBrowser();
