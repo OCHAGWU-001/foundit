@@ -9,6 +9,7 @@
 // seeds, API keys or access tokens. A webhook failure/timeout never
 // blocks or changes the refund/payout result.
 const crypto = require('crypto');
+const { createStore, queueCounts } = require('./_store');
 
 const NETWORKS = {
   mainnet: { horizon: 'https://api.mainnet.minepi.com' },
@@ -120,6 +121,8 @@ function paymentSummary(p) {
 // Bearer). Live snapshot, no database: network, outgoing wallet configured
 // + masked address + balance when Horizon answers in time, incomplete
 // server (A2U) payments aggregate, and which alert/config pieces are set.
+// Also reports whether the optional Upstash store is configured and the
+// refund/payout queue counts by status (counts only — never queue uids).
 // Never returns seeds, API keys, uids or full wallet addresses.
 function makeAdminStatusHandler(config, depsOverride) {
   return async (req, res) => {
@@ -137,7 +140,13 @@ function makeAdminStatusHandler(config, depsOverride) {
         adminSecretConfigured: Boolean(env.ADMIN_SECRET),
         piApiKeyConfigured: Boolean(env.PI_API_KEY),
         alertWebhookConfigured: Boolean(String(env.ADMIN_ALERT_WEBHOOK_URL || '').trim()),
+        storeConfigured: Boolean((depsOverride && depsOverride.store)
+          ? depsOverride.store.configured
+          : (String(env.UPSTASH_REDIS_REST_URL || '').trim() &&
+             String(env.UPSTASH_REDIS_REST_TOKEN || '').trim())),
       },
+      store: { configured: false, provider: null, mode: 'logs-only', network,
+        queue: { total: null, byStatus: { pending: null, blocked: null, sent: null }, code: 'store_not_configured' } },
       outgoing: {
         configured: Boolean(String(env.PI_WALLET_SEED || '').trim()),
         seedValid: false,
@@ -180,6 +189,18 @@ function makeAdminStatusHandler(config, depsOverride) {
       out.incompleteServerPayments.payments = list.slice(0, 50).map(paymentSummary);
     } catch (e) {
       out.incompleteServerPayments.code = (e && e.code) || 'incomplete_payments_unavailable';
+    }
+    try {
+      const store = (depsOverride && depsOverride.store) || createStore({ env });
+      out.store = Object.assign(store.status(), { queue: await queueCounts(store) });
+      out.config.storeConfigured = store.configured;
+    } catch (e) {
+      const store = (depsOverride && depsOverride.store) || createStore({ env });
+      out.store = Object.assign(store.status(), {
+        queue: { total: null, byStatus: { pending: null, blocked: null, sent: null },
+          code: e.code || 'store_unavailable' },
+      });
+      out.config.storeConfigured = store.configured;
     }
     return json(res, 200, out);
   };

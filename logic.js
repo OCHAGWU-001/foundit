@@ -38,6 +38,7 @@
     if(clean(r.city).length<2) errors.push('City (coarse location only) is required.');
     if(clean(r.city).length>60) errors.push('City only — no street address, for your safety.');
     if(clean(r.message).length<10) errors.push('Tell the owner briefly where/how you found it (10+ characters).');
+    if(/@|\+?\d[\d\s-]{7,}\d/.test(clean(r.message))) errors.push('Do not put phone/email in the message — contact stays private by design.');
     const s=screenMessage(r.message); if(!s.ok) errors.push(s.reason);
     return {ok:errors.length===0,errors};
   }
@@ -67,6 +68,67 @@
     if(t.demo || (t.funding&&t.funding.demo)) return {eligible:true, refundNeeded:false, amount:0, status:'no_refund_demo', label:'Demo tag — no real Pi was paid, so no refund is needed.'};
     if(t.funding&&t.funding.paymentId) return {eligible:true, refundNeeded:true, amount, paymentId:t.funding.paymentId, txid:t.funding.txid||null, status:'requested_pending_operator_payout', label:'Refund requested — pending operator payout. Not sent yet.'};
     return {eligible:true, refundNeeded:true, amount, paymentId:null, txid:null, status:'requested_payment_unverified', label:'Refund requested — no payment record on this device; the operator must verify the original payment before paying.'};
+  }
+
+  // Cross-device merge (21 Dec 2026): server records (when the store is
+  // configured) merge over the device-local copy; local demo tags and
+  // anything not yet synced survive as the fallback. Server wins on
+  // status/funding/foundReport, local wins only for fields the server
+  // does not carry (owner username label, demo flag).
+  function mergeTags(localTags, serverTags){
+    const byCode=new Map();
+    for(const t of localTags||[]){ if(t&&t.code) byCode.set(normaliseCode(t.code),Object.assign({},t)); }
+    for(const st of serverTags||[]){
+      if(!st||!st.code) continue;
+      const code=normaliseCode(st.code);
+      const local=byCode.get(code)||{};
+      byCode.set(code,Object.assign({},local,st,{
+        id:st.id||local.id, code, demo:false, server:true,
+        owner:local.owner||null,
+        label:st.label||local.label,
+        foundReport:st.foundReport||local.foundReport||null,
+        funding:st.funding||local.funding||null,
+      }));
+    }
+    return [...byCode.values()].sort((a,b)=>
+      String(b.createdAt||b.created||'').localeCompare(String(a.createdAt||a.created||'')));
+  }
+  // Attach the newest server found report per tag (owner view: city +
+  // message only, never finder identity) and mark the tag found.
+  function mergeFoundReports(tags, reports){
+    const newest=new Map();
+    for(const r of reports||[]){
+      if(!r||!r.tagCode||r.role==='finder') continue;
+      const code=normaliseCode(r.tagCode);
+      const prev=newest.get(code);
+      if(!prev||String(r.createdAt||'')>String(prev.createdAt||'')) newest.set(code,r);
+    }
+    return (tags||[]).map(t=>{
+      const r=newest.get(normaliseCode(t.code||''));
+      if(!r) return t;
+      const foundReport={reportId:r.id,city:r.city,message:r.message,handover:r.handover,at:r.createdAt||null};
+      const status=t.status==='active'?'found':t.status;
+      return Object.assign({},t,{foundReport,status});
+    });
+  }
+  function mergeRefunds(localRefunds, serverRefunds){
+    const byKey=new Map();
+    const keyOf=r=>(r&&(r.paymentId||r.id))||null;
+    for(const r of localRefunds||[]){ const k=keyOf(r); if(k) byKey.set(k,Object.assign({},r)); }
+    for(const sr of serverRefunds||[]){
+      const k=keyOf(sr); if(!k) continue;
+      const local=byKey.get(k)||{};
+      byKey.set(k,Object.assign({},local,{
+        id:local.id||sr.id, itemId:sr.itemId||local.itemId,
+        title:sr.title||sr.tagCode||local.title, amount:sr.amount,
+        paymentId:sr.paymentId||local.paymentId, txid:sr.txid||local.txid||null,
+        status:sr.refundStatus||local.status, queueStatus:sr.status,
+        attempts:sr.attempts, code:sr.code||null, server:true,
+        createdAt:sr.createdAt||local.createdAt,
+      }));
+    }
+    return [...byKey.values()].sort((a,b)=>
+      String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
   }
   // Exact PiNet app registrations: network is set by the app/domain opened.
   // The Testnet PiNet hostname contains neither "sandbox" nor "staging", so
@@ -113,5 +175,5 @@
     if(opts.inPiBrowser) return {authLabel,showWebSignIn:false,banner:'Inside Pi Browser ('+network+') — tap Sign in with Pi to verify your account.'+(opts.savedUsername?' Saved username is not signed in yet.':'')};
     return {authLabel,showWebSignIn:true,banner:'Regular browser ('+network+') — demo flow here; use Sign in with Pi ('+network+' web), or open the app in Pi Browser for payments.'};
   }
-  return {networkSwitcher,isSandboxHost,isPiNetHost,detectPiBrowserContext,authUiState,MAINNET_PINET_HOST,TESTNET_PINET_HOST,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,canDeleteLocalTag,refundOnDelete,publicTagView};
+  return {networkSwitcher,isSandboxHost,isPiNetHost,detectPiBrowserContext,authUiState,MAINNET_PINET_HOST,TESTNET_PINET_HOST,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,canDeleteLocalTag,refundOnDelete,publicTagView,mergeTags,mergeFoundReports,mergeRefunds};
 });

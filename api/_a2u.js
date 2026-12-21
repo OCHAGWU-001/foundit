@@ -21,6 +21,7 @@
 // create/sign/submit/complete chain runs without manual steps once the
 // operator-approved trigger fires; public clients cannot drain the wallet.
 const crypto = require('crypto');
+const { createStore, publicQueueRecord, enqueueQueueRecord, updateQueueRecord } = require('./_store');
 
 const NETWORKS = {
   mainnet: { horizon: 'https://api.mainnet.minepi.com', passphrase: 'Pi Network' },
@@ -239,6 +240,33 @@ function makePayoutHandler(config, depsOverride) {
       return json(res, 400, { error: 'idempotencyKey required (8-64 chars: letters, digits, : _ -). Reuse the same key on retry so a payout can never double-send.' });
     }
     const kind = body.kind === 'refund' ? `${config.kind}_refund` : config.kind;
+    // Durable queue (optional store): same idempotencyKey, recipient uid
+    // server-only. Logs-only fallback when unconfigured; a store outage
+    // never blocks the payout attempt itself.
+    const store = (depsOverride && depsOverride.store) || createStore({ env });
+    let queued = { stored: false, record: null, code: 'store_not_configured' };
+    try {
+      queued = await enqueueQueueRecord(store, {
+        id: idempotencyKey, kind: body.kind === 'refund' ? 'refund' : 'reward_payout',
+        amount, itemId: String(itemId), tagCode: String(itemId),
+        paymentId: body.paymentId ? String(body.paymentId) : null,
+        network: store.network, uid: String(uid),
+      });
+    } catch (e) {
+      if (e.code === 'queue_idempotency_conflict') {
+        return json(res, 409, { error: e.message, code: e.code, payoutSent: false });
+      }
+      queued = { stored: false, record: null, code: e.code || 'store_unavailable' };
+    }
+    if (queued.record && queued.record.status === 'sent') {
+      return json(res, 200, { ok: true, payoutSent: true, alreadySent: true, stored: true,
+        paymentId: queued.record.payoutPaymentId, txid: queued.record.txid,
+        amount, network: queued.record.network, queue: publicQueueRecord(queued.record) });
+    }
+    if (queued.stored) {
+      await updateQueueRecord(store, idempotencyKey, { status: 'pending', code: null },
+        { incrementAttempt: true }).catch(() => {});
+    }
     try {
       const deps = depsOverride || {
         pi: require('./_pi').pi,
@@ -248,19 +276,39 @@ function makePayoutHandler(config, depsOverride) {
       const result = await serialized(() => executePayout({
         config, deps, input: { itemId: String(itemId), amount, uid: String(uid), idempotencyKey, kind },
       }));
+      let queueRecord = null;
+      if (queued.stored) {
+        const updated = await updateQueueRecord(store, idempotencyKey, {
+          status: 'sent', code: 'payout_sent', payoutPaymentId: result.paymentId,
+          txid: result.txid, network: result.network || store.network,
+        }).catch(() => null);
+        queueRecord = updated && updated.record;
+      }
       await require('./_admin').emitAdminAlert('payout_sent', {
         app: config.app, amount, paymentId: result.paymentId,
         code: 'payout_sent', network: result.network, kind,
       }, (depsOverride && depsOverride.alertDeps) || { env }).catch(() => {});
-      return json(res, 200, result);
+      const { fromAddress, toAddress, ...publicResult } = result;
+      return json(res, 200, Object.assign(publicResult,
+        { stored: queued.stored, queue: publicQueueRecord(queueRecord) }));
     } catch (e) {
+      let queueRecord = null;
+      if (queued.stored) {
+        const updated = await updateQueueRecord(store, idempotencyKey, {
+          status: 'blocked', code: e.code || 'payout_failed',
+          payoutPaymentId: (e.extra && e.extra.paymentId) || null,
+          txid: (e.extra && e.extra.txid) || null,
+        }).catch(() => null);
+        queueRecord = updated && updated.record;
+      }
       await require('./_admin').emitAdminAlert('payout_pending', {
         app: config.app, amount, paymentId: (e.extra && e.extra.paymentId) || null,
         code: e.code || 'payout_failed',
         network: (e.extra && e.extra.network) || null, kind,
       }, (depsOverride && depsOverride.alertDeps) || { env }).catch(() => {});
       return json(res, e.status || 500, Object.assign(
-        { error: e.message, code: e.code || 'payout_failed', payoutSent: false }, e.extra || {}));
+        { error: e.message, code: e.code || 'payout_failed', payoutSent: false,
+          stored: queued.stored, queue: publicQueueRecord(queueRecord) }, e.extra || {}));
     }
   };
 }

@@ -63,6 +63,68 @@ let inPiBrowser=L.detectPiBrowserContext({hostname:location.hostname,referrer:do
 let authVerified=false;
 let accessToken = null;
 const save=()=>localStorage.setItem('fi_tags',JSON.stringify(tags));
+// Cross-device sync (21 Dec 2026): when signed in with Pi, tags, found
+// reports and own refunds merge from the server store; the device-local
+// copy (incl. labelled demo tags) is the fallback when storage is not
+// configured yet or the network fails. Uids never reach the client.
+async function apiFetch(path,opts){
+  opts=opts||{};
+  const ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
+  const timer=ctrl?setTimeout(()=>ctrl.abort(),10000):null;
+  try{
+    const res=await fetch(path,{method:opts.method||'GET',
+      headers:{'Content-Type':'application/json',...(accessToken?{Authorization:`Bearer ${accessToken}`}:{})},
+      body:opts.body?JSON.stringify(opts.body):undefined,
+      signal:ctrl?ctrl.signal:undefined});
+    const data=await res.json().catch(()=>({}));
+    return {res,data};
+  } finally { if(timer) clearTimeout(timer); }
+}
+let syncInFlight=null;
+async function syncFromServer(){
+  if(!accessToken) return false;
+  if(syncInFlight) return syncInFlight;
+  syncInFlight=(async()=>{
+    try{
+      for(const t of tags){
+        if(!t.demo&&t.funding&&t.funding.paymentId&&(!t.server||t.funding.completionPending)){
+          await syncTagToServer(t);
+        }
+      }
+      const [tagsRes,reportsRes,refundsRes]=await Promise.all([
+        apiFetch('/api/tags'),apiFetch('/api/found-reports'),apiFetch('/api/payments/refunds')]);
+      let changed=false;
+      if(tagsRes.res.ok&&Array.isArray(tagsRes.data.tags)&&tagsRes.data.tags.length){
+        tags=L.mergeTags(tags,tagsRes.data.tags); changed=true;
+      }
+      if(reportsRes.res.ok&&Array.isArray(reportsRes.data.reports)&&reportsRes.data.reports.length){
+        tags=L.mergeFoundReports(tags,reportsRes.data.reports); changed=true;
+      }
+      if(refundsRes.res.ok&&Array.isArray(refundsRes.data.refunds)&&refundsRes.data.refunds.length){
+        refundRequests=L.mergeRefunds(refundRequests,refundsRes.data.refunds);
+        saveRefunds(); changed=true;
+      }
+      if(changed){ save(); render(); }
+      return changed;
+    }catch(e){ return false; }
+  })().finally(()=>{syncInFlight=null;});
+  return syncInFlight;
+}
+async function syncTagToServer(t){
+  if(!accessToken||t.demo) return {stored:false};
+  try{
+    const {res,data}=await apiFetch('/api/tags',{method:'POST',body:{
+      id:t.id,code:t.code,itemType:t.itemType,label:t.label,reward:t.reward,
+      paymentId:t.funding&&t.funding.paymentId||null}});
+    if(res.ok&&data.tag){ t.server=Boolean(data.stored); t.funded=Boolean(data.tag.funded); }
+    return {stored:Boolean(res.ok&&data.stored),data};
+  }catch(e){ return {stored:false}; }
+}
+async function syncTagStatus(t){
+  if(!accessToken||!t.server) return;
+  try{ await apiFetch('/api/tags',{method:'POST',body:{action:'update',code:t.code,status:t.status}}); }catch(e){}
+}
+
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),3600);}
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function tagUrl(code){return location.origin+location.pathname+'?tag='+encodeURIComponent(code)+'#found';}
@@ -74,7 +136,7 @@ function drawQr(el,text,size){
 function render(){
   $('#tagGrid').innerHTML=tags.map(t=>`<article class="card">
     <div><span class="pill">${esc(t.itemType)}</span> ${t.demo?'<span class="pill demo">DEMO</span>':''} <span class="pill">${esc(t.status)}</span></div>
-    <h3>${esc(t.label)}</h3><div class="meta">Code <strong>${esc(t.code)}</strong><br>Reward <strong>${t.reward} Pi</strong> (fixed, escrow-funded)</div>
+    <h3>${esc(t.label)}</h3><div class="meta">Code <strong>${esc(t.code)}</strong><br>Reward <strong>${t.reward} Pi</strong> (fixed, funded in advance)</div>
     <div class="qrBox" id="qr-${t.id}"></div>
     <div class="cardFoot"><button class="btn small" data-open="${t.id}">Manage</button>
     <button class="btn small ghost" data-print="${t.id}">Print tag</button></div></article>`).join('');
@@ -88,7 +150,7 @@ function renderProfile(){
   const returned=tags.filter(t=>t.status==='rewarded').length;
   const refundsHtml=refundRequests.length?`<h3>My refund requests</h3>`+refundRequests.map(r=>`<p class="muted">Tag ${esc(r.title)} · ${r.amount} Pi · ${esc(REFUND_LABELS[r.status]||r.status)}${r.status==='requested_pending_operator_payout'&&r.paymentId?` <button class="btn small" data-approve-refund="${esc(r.id)}">Approve automatic refund</button>`:''}</p>`).join(''):'';
  $('#profileBox').innerHTML=(user?`<p><strong>@${esc(user.username)}</strong>${authVerified?' · signed in with Pi':' · saved username — not signed in yet'}</p><p class="muted">${tags.length} tags · ${returned} items returned & rewarded. Trust grows with every honest handover.</p>`
-  :`<p class="muted">Sign in with Pi inside Pi Browser to own tags and claim rewards. Finders can message without an account. We will NEVER ask your passphrase, OTP or password.</p>`)+refundsHtml;
+  :`<p class="muted">Sign in with Pi inside Pi Browser to own tags and claim rewards. Finders sign in with Pi so their reward can be paid to them — owners still see only city + message. We will NEVER ask your passphrase, OTP or password.</p>`)+refundsHtml;
 }
 function printTag(id){
   const t=tags.find(x=>x.id===id); if(!t)return;
@@ -105,17 +167,25 @@ function openTag(id){
   const pub=L.publicTagView(t);
   $('#detailBody').innerHTML=`<span class="pill">${esc(t.itemType)}</span> ${t.demo?'<span class="pill demo">DEMO</span>':''}
   <h2>${esc(t.label)}</h2>
-  <p class="meta">Code <strong>${esc(t.code)}</strong> · Status <strong>${esc(t.status)}</strong><br>Reward <strong>${t.reward} Pi</strong> fixed & escrow-funded</p>
+  <p class="meta">Code <strong>${esc(t.code)}</strong> · Status <strong>${esc(t.status)}</strong><br>Reward <strong>${t.reward} Pi</strong> fixed & funded in advance</p>
   <div class="proof">What finder sees: “${esc(pub.message)}”<br>Item: ${esc(pub.itemType)} · Reward ${pub.reward} Pi — nothing personal.</div>
   ${t.foundReport?`<p class="proof">📍 Found report: ${esc(t.foundReport.city)} — “${esc(t.foundReport.message)}”<br>Handover: ${esc(t.foundReport.handover)}</p>`:''}
   <div id="detailActions" style="display:grid;gap:10px;margin-top:14px"></div>`;
   const a=$('#detailActions');
   const btn=(label,fn,primary)=>{const b=document.createElement('button');b.className='btn wide'+(primary?' primary':'');b.textContent=label;b.onclick=fn;a.appendChild(b);};
-  if(t.status==='active') btn('Pause tag',()=>{t.status='paused';save();render();openTag(id);toast('Tag paused');});
-  if(t.status==='paused') btn('Reactivate tag',()=>{t.status='active';save();render();openTag(id);toast('Tag active ✓');},true);
-  if(t.status==='found') btn('Arrange safe handover',()=>{t.status='handover';save();render();openTag(id);toast('Handover arranged — public place only');},true);
-  if(t.status==='handover') btn('Confirm item returned & release reward',async()=>{await payout(t);t.status=inPiBrowser?'reward_pending_payout':'rewarded';save();render();openTag(id);toast(inPiBrowser?'Returned ✓ Reward queued — Pi is released automatically once the outgoing wallet is approved/funded.':'Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)');},true);
-  if(!['rewarded','revoked'].includes(t.status)) btn('Revoke tag',()=>{t.status='revoked';save();render();openTag(id);toast('Tag revoked');});
+  if(t.status==='active') btn('Pause tag',()=>{t.status='paused';save();render();openTag(id);syncTagStatus(t);toast('Tag paused');});
+  if(t.status==='paused') btn('Reactivate tag',()=>{t.status='active';save();render();openTag(id);syncTagStatus(t);toast('Tag active ✓');},true);
+  if(t.status==='found') btn('Arrange safe handover',()=>{t.status='handover';save();render();openTag(id);syncTagStatus(t);toast('Handover arranged — public place only');},true);
+  if(t.status==='handover'||t.status==='returned') btn('Confirm item returned & release reward',async()=>{
+    if(!inPiBrowser){ t.status='rewarded'; save(); render(); openTag(id); toast('Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)'); return; }
+    if(!await ensurePiAuthWithTimeout().catch(()=>false)){ toast('Pi sign-in is required to release the finder reward.'); return; }
+    const data=await confirmHandover(t);
+    if(data&&data.payoutSent){ t.status='rewarded'; toast('Returned ✓ Finder reward sent in Pi 🎉'); }
+    else if(data&&data.status==='pending_blocked'){ t.status='returned'; toast('Returned ✓ Finder reward queued — pending: '+(data.code||'outgoing wallet not ready')+'. Confirm again to retry; it cannot double-pay.'); }
+    else { toast('Reward release could not be confirmed — nothing was paid. Please retry.'); }
+    save(); render(); openTag(id); syncFromServer();
+  },true);
+  if(!['rewarded','revoked'].includes(t.status)) btn('Revoke tag',()=>{t.status='revoked';save();render();openTag(id);syncTagStatus(t);toast('Tag revoked');});
   if(L.canDeleteLocalTag(t,user?.username)) btn('Delete local tag',async ()=>{
     const refund=L.refundOnDelete(t,user?.username);
     if(!refund.eligible) return toast(refund.label);
@@ -133,6 +203,12 @@ function openTag(id){
         else status='requested_payment_unverified';
       }catch(e){ status='requested_pending_operator_payout'; }
     }
+    if(t.server&&accessToken){
+      try{
+        const del=await apiFetch('/api/tags',{method:'POST',body:{action:'delete',code:t.code}});
+        if(del.res.status===409) return toast('Server tag cannot be deleted yet: '+(del.data.error||'finder report exists')+'. Tag kept.');
+      }catch(e){ /* local delete + refund queue still proceed; sync may restore */ }
+    }
     if(refund.refundNeeded && !refundRequests.some(r=>r.itemId===t.id||(refund.paymentId&&r.paymentId===refund.paymentId))){
       refundRequests.unshift({id:'refund-'+Date.now(),itemId:t.id,title:t.code,amount:refund.amount,paymentId:refund.paymentId,txid:refund.txid,status,createdAt:new Date().toISOString()});
       saveRefunds();
@@ -145,8 +221,11 @@ function openTag(id){
 }
 $('#closeDetail').onclick=()=>$('#detailDialog').close();
 
-// Finder flow
-$('#foundForm').addEventListener('submit',e=>{
+// Finder flow: signed-in finders report to the server, which captures
+// their Pi uid privately for the reward (owner sees city + message only).
+// Outside Pi Browser (demo) or when server storage is not configured yet,
+// the report falls back to this device's local tags and says so honestly.
+$('#foundForm').addEventListener('submit',async e=>{
   e.preventDefault();
   const r=Object.fromEntries(new FormData(e.target).entries());
   r.code=L.normaliseCode(r.code);
@@ -155,9 +234,29 @@ $('#foundForm').addEventListener('submit',e=>{
   const t=tags.find(x=>x.code===r.code);
   if(t && t.status==='revoked'){$('#foundMsg').textContent='This tag was revoked by its owner. Please hand the item to police / lost-property office.';return;}
   if(t && t.status==='paused'){$('#foundMsg').textContent='This tag is paused. Please hand the item to police / lost-property office.';return;}
+  if(inPiBrowser){
+    if(!await ensurePiAuthWithTimeout().catch(()=>false)){
+      $('#foundMsg').textContent='Sign in with Pi first — that is how your reward is paid to you. The owner never sees your name or contact details.';
+      return;
+    }
+    try{
+      const {res,data}=await apiFetch('/api/found-reports',{method:'POST',body:r});
+      if(res.ok&&data.stored){
+        $('#foundMsg').textContent='';
+        $('#foundResult').innerHTML=`<div class="proof" style="margin-top:14px">✅ Private message sent to the owner of <strong>${esc(r.code)}</strong>. They see only your city (${esc(r.city)}) and message — never your exact location, name or contact details. Your Pi reward is queued to your signed-in account after safe handover and owner confirmation.</div>`;
+        toast('Owner contacted privately ✓ Hero move.');
+        e.target.reset(); syncFromServer(); return;
+      }
+      if(res.status===404||res.status===409||res.status===400){
+        $('#foundMsg').textContent=data.error||'This report could not be sent.';
+        return;
+      }
+      // store_not_configured / server unavailable: fall through to local fallback
+    }catch(err){ /* fall through to local fallback */ }
+  }
   if(t){ t.foundReport={city:r.city,message:r.message,handover:r.handover,at:new Date().toISOString()}; if(t.status==='active')t.status='found'; save(); render(); }
   $('#foundMsg').textContent='';
-  $('#foundResult').innerHTML=`<div class="proof" style="margin-top:14px">✅ Private message sent to the owner of <strong>${esc(r.code)}</strong>. They see only your city (${esc(r.city)}) and message — never your exact location or contact details. Keep the item safe, meet only at a public desk, and claim your Pi reward after handover by signing in with Pi.${t?'':' (Demo: code not in local tags — on Mainnet this relays to the registered owner.)'}</div>`;
+  $('#foundResult').innerHTML=`<div class="proof" style="margin-top:14px">✅ ${t?'Private message saved for the owner of':'Demo report noted for'} <strong>${esc(r.code)}</strong> on this device. They see only your city (${esc(r.city)}) and message — never your exact location or contact details. Keep the item safe, meet only at a public desk, and claim your Pi reward after handover by signing in with Pi.${t?'':' (Demo/local fallback: this code is not registered on this device — in Pi Browser the report relays to the registered owner.)'}</div>`;
   toast('Owner contacted privately ✓ Hero move.');
   e.target.reset();
 });
@@ -209,10 +308,10 @@ async function ensurePiAuthOnce(){
     accessToken=auth.accessToken;
     const res=await fetch('/api/verify',{method:'POST',headers:{Authorization:`Bearer ${accessToken}`}});
     const data=res.ok?await res.json():null;
-    user={username:data?.username||auth.user.username,uid:data?.uid||auth.user.uid};
+    user={username:data?.username||auth.user.username}; // uid stays server-side, never stored/sent by client
     localStorage.setItem('fi_user',JSON.stringify(user));
     authVerified=true; updateAuthUi();
-    renderProfile();
+    renderProfile(); syncFromServer();
     return true;
   }catch(e){ accessToken=null; authVerified=false; updateAuthUi(); console.warn('Pi authenticate',e); return false; }
 }
@@ -252,7 +351,7 @@ async function paymentPost(path,body){
 }
 async function fundReward(t){
   const amount=L.fundingAmount(t.reward);
-  if(!inPiBrowser){ toast(`Demo escrow simulated: ${amount} Pi (reward + 5% fee). Real funding in Pi Browser.`); return {ok:true,demo:true,amount}; }
+  if(!inPiBrowser){ toast(`Demo funding simulated: ${amount} Pi (reward + 5% fee). Real funding in Pi Browser.`); return {ok:true,demo:true,amount}; }
   if(paymentInFlight){ toast('A Pi payment is already in progress — finish or cancel it first.'); return {ok:false}; }
   if(!await ensurePiAuth()){ toast('Pi sign-in is required to fund this reward. Tag not created.'); return {ok:false}; }
   paymentInFlight=true;
@@ -261,7 +360,7 @@ async function fundReward(t){
     const settle=(val)=>{ if(settled) return; settled=true; paymentInFlight=false; resolve(val); };
     const paidPending=(pid,txid)=>settle({ok:true,paymentId:pid,txid,amount,network:sandbox?'testnet':'mainnet',completionPending:true});
     try{
-      Pi.createPayment({amount,memo:`FoundIt reward escrow ${t.code}`.slice(0,120),metadata:{tagCode:t.code,kind:'reward_escrow'}},{
+      Pi.createPayment({amount,memo:`FoundIt reward funding ${t.code}`.slice(0,120),metadata:{tagCode:t.code,kind:'reward_escrow'}},{
         onReadyForServerApproval: async pid=>{
           // Never settle here: SDK retries this callback ~every 10s and the
           // user may still complete payment in the Pi overlay.
@@ -292,12 +391,20 @@ async function fundReward(t){
     }catch(e){ console.error(e); toast('Payment could not start — nothing was charged.'); settle({ok:false}); }
   });
 }
-async function payout(t){
-  try{ await fetch('/api/payments/payout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tagCode:t.code,amount:t.reward,uid:t.finderUid||null})}); }catch(e){}
+// Owner-confirmed handover: the server verifies the owner, pays the
+// captured finder uid from the queue, and reports sent vs pending_blocked.
+// The client never sees or sends any uid.
+async function confirmHandover(t){
+  try{
+    const {res,data}=await apiFetch('/api/handover/confirm',{method:'POST',
+      body:{tagCode:t.code,reportId:t.foundReport&&t.foundReport.reportId||null}});
+    if(res.ok||res.status===202) return data;
+    return {payoutSent:false,status:'error',code:data.code||('http_'+res.status),error:data.error};
+  }catch(e){ return null; }
 }
 const form=$('#tagForm');
 $('#itemTypeInput').innerHTML=L.ITEM_TYPES.map(v=>`<option>${esc(v)}</option>`).join('');
-function fundingNote(){const r=Number(form.reward.value||0);$('#fundingNote').textContent=r?`Escrow total: ${L.fundingAmount(r)} Pi (${r} Pi reward + 5% fee). Held until owner-confirmed return. Pi-only.`:'';}
+function fundingNote(){const r=Number(form.reward.value||0);$('#fundingNote').textContent=r?`Funding total: ${L.fundingAmount(r)} Pi (${r} Pi reward + 5% fee). Funded in advance; released only on owner-confirmed return. Pi-only.`:'';}
 form.reward.addEventListener('input',fundingNote);
 form.addEventListener('submit',async e=>{
   e.preventDefault();
@@ -312,15 +419,29 @@ form.addEventListener('submit',async e=>{
   if(!funding.ok){$('#formMsg').textContent='Funding not completed — tag not created.';return;}
   t.funding=funding;
   t.demo=!inPiBrowser; t.owner=user?.username||null;
+  let syncNote='';
+  if(inPiBrowser&&accessToken){
+    const synced=await syncTagToServer(t);
+    syncNote=synced.stored?' Synced — finders on any device can now report it.'
+      :' Saved on this device; cross-device sync is pending (server storage not configured yet).';
+  }
   tags.unshift(t); save(); render(); form.reset(); fundingNote();
-  $('#formMsg').textContent=`Tag ${t.code} created 🎉 Print the QR below and attach it.`;
+  $('#formMsg').textContent=`Tag ${t.code} created 🎉 Print the QR below and attach it.`+syncNote;
   toast('Tag created ◎ Print & attach');
   document.querySelector('#mytags').scrollIntoView({behavior:'smooth'});
   }finally{ if(btn){btn.disabled=false;btn.textContent='Create tag & fund reward with Pi';} }
 });
 // Deep link from scanned QR: ?tag=FI-XXXXXX
 const pre=new URLSearchParams(location.search).get('tag');
-if(pre){ document.querySelector('#foundForm [name=code]').value=L.normaliseCode(pre); }
+if(pre){
+  document.querySelector('#foundForm [name=code]').value=L.normaliseCode(pre);
+  // Cross-device finder: show the public tag view (item + reward only).
+  apiFetch('/api/tags?code='+encodeURIComponent(L.normaliseCode(pre))).then(({res,data})=>{
+    if(res.ok&&data.tag){
+      $('#foundResult').innerHTML=`<div class="proof" style="margin-top:14px">◎ Tag <strong>${esc(data.tag.code)}</strong> · ${esc(data.tag.itemType)} · reward <strong>${data.tag.reward} Pi</strong>. ${esc(data.tag.message)}</div>`;
+    }
+  }).catch(()=>{});
+}
 drawQr($('#heroQr'),tagUrl('FI-DEMO42'),150);
 updateAuthUi();
 render(); fundingNote(); detectPiBrowser();

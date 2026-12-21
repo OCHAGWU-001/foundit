@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "start": "python3 -m http.server 8000",
-    "test": "node --test tests/logic.test.js tests/pi-signin.test.js tests/sandbox.test.js tests/payment-auth.test.js tests/delete-local.test.js tests/refund-on-delete.test.js tests/a2u-payout.test.js tests/payment-smoothness.test.js tests/admin-alerts.test.js"
+    "test": "node --test tests/logic.test.js tests/pi-signin.test.js tests/sandbox.test.js tests/payment-auth.test.js tests/delete-local.test.js tests/refund-on-delete.test.js tests/a2u-payout.test.js tests/payment-smoothness.test.js tests/admin-alerts.test.js tests/store-records.test.js"
   },
   "version": "1.0.0",
   "dependencies": {
