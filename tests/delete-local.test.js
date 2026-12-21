@@ -10,4 +10,4 @@ test('only paused or revoked local tag can be deleted',()=>{
  assert.equal(L.canDeleteLocalTag({id:'demo-1',status:'paused'},'9JA360'),false);
  assert.equal(L.canDeleteLocalTag({id:'t-1',status:'paused',owner:'other'},'9JA360'),false);
 });
-test('delete control confirms and warns no refund',()=>{assert.match(app,/Delete local tag/);assert.match(app,/does not refund or cancel any Pi payment/);assert.match(app,/tags=tags\.filter/);});
+test('delete control confirms refund request, not instant',()=>{assert.match(app,/Delete local tag/);assert.match(app,/request a refund/);assert.match(app,/NOT instant and NOT automatic/);assert.match(app,/tags=tags\.filter/);});

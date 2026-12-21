@@ -29,3 +29,9 @@ Built 20 Dec 2026, tests passing. Code public at https://github.com/OCHAGWU-001/
 ## Pi Sign-In (web)
 
 Pi Sign-In is enabled in the Pi Developer Console (Production/Mainnet). The web app offers **Sign in with Pi (web)** using the official OAuth implicit flow with username scope only, CSRF state verification, and identity verification via `GET https://api.minepi.com/v2/me`. Registered redirect URI: `https://foundit-eight-lake.vercel.app/signin/callback.html`. Pi Browser SDK authentication (`username` + `payments`) and Pi payments remain available inside Pi Browser; the web sign-in flow is identity-only and never asks for a passphrase.
+
+## Refunds on delete + wallet architecture
+
+Deleting your own paused/revoked tag (with no finder report) requests a refund of the escrow-funded amount (reward + 5% fee; Pi network fees already paid cannot be returned). Pi payments cannot be reversed automatically, so the refund is **not instant**: the app verifies your original completed escrow payment server-side (`POST /api/payments/refund-request`) and shows the request as **pending operator payout** until the operator pays it back as a separate App-to-User payout. Demo tags need no refund; tags created before payment records were stored show as unverified until the operator checks the original payment. A tag a finder has already reported cannot be delete-refunded, so the finder reward is never orphaned.
+
+Wallets: reward escrow funding (U2A) goes to the app's connected **incoming/receiving wallet**. Finder rewards and refunds (A2U) are signed by the server with the separate **outgoing app wallet** seed, because a personal wallet can only be signed by its owner in Pi Wallet — the server cannot spend from it. The outgoing wallet must be approved by Pi and funded (it does not automatically receive the incoming funds), so rewards/refunds stay pending until that approval + funding + A2U signing are in place.
