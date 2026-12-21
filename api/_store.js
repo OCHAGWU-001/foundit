@@ -1,6 +1,7 @@
 'use strict';
 // Optional durable server store (21 Dec 2026): Upstash Redis over its REST
-// API, configured only by UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN
+// API, configured by UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN
+// (or the Vercel Marketplace aliases KV_REST_API_URL + KV_REST_API_TOKEN)
 // in the hosting env (Production = Mainnet database, Preview = a separate
 // Testnet database; see README). No SDK dependency: one HTTPS POST per
 // command/pipeline with a hard timeout.
@@ -28,9 +29,18 @@ function networkOf(env) {
     (env && env.VERCEL_ENV === 'preview' ? 'testnet' : 'mainnet')).toLowerCase();
   return raw === 'testnet' ? 'testnet' : 'mainnet';
 }
+// Env names: UPSTASH_REDIS_REST_URL/TOKEN, or the Vercel Marketplace
+// aliases KV_REST_API_URL/KV_REST_API_TOKEN (injected by the Upstash
+// integration). UPSTASH_* wins when both are set; a mixed pair also works.
+function storeEnv(env) {
+  const e = env || {};
+  return {
+    url: String(e.UPSTASH_REDIS_REST_URL || e.KV_REST_API_URL || '').trim(),
+    token: String(e.UPSTASH_REDIS_REST_TOKEN || e.KV_REST_API_TOKEN || '').trim(),
+  };
+}
 function storeConfigured(env) {
-  const url = String((env && env.UPSTASH_REDIS_REST_URL) || '').trim();
-  const token = String((env && env.UPSTASH_REDIS_REST_TOKEN) || '').trim();
+  const { url, token } = storeEnv(env);
   if (!url || !token) return false;
   try {
     const parsed = new URL(url);
@@ -56,8 +66,9 @@ function createStore(deps) {
   const now = d.now || (() => Date.now());
   const configured = storeConfigured(env);
   const network = networkOf(env);
-  const baseUrl = configured ? String(env.UPSTASH_REDIS_REST_URL).trim().replace(/\/+$/, '') : null;
-  const token = configured ? String(env.UPSTASH_REDIS_REST_TOKEN).trim() : null;
+  const resolved = storeEnv(env);
+  const baseUrl = configured ? resolved.url.replace(/\/+$/, '') : null;
+  const token = configured ? resolved.token : null;
   const prefix = `foundit:v1:${network}`;
 
   async function request(path, body) {
@@ -291,7 +302,7 @@ async function listQueueForRecipient(store, uid, kind) {
 }
 
 module.exports = {
-  createStore, storeConfigured, networkOf, hashUid, safePart,
+  createStore, storeConfigured, storeEnv, networkOf, hashUid, safePart,
   queueKey, publicQueueRecord, getQueueRecord, enqueueQueueRecord,
   updateQueueRecord, queueCounts, listQueueForRecipient,
   STORE_TIMEOUT_MS, QUEUE_STATUSES,
