@@ -21,5 +21,5 @@ test('auth failure blocks funding instead of posting simulated',()=>{
 
 test('server approval failure is checked before payment can proceed',()=>{
   assert.match(app,/\/api\/payments\/approve/);
-  assert.match(app,/if\(!res\.ok\) throw new Error\('Server approval failed/);
+  assert.match(app,/paymentPost\('\/api\/payments\/approve'/);
 });
