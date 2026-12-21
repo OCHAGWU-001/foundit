@@ -61,6 +61,11 @@ function openTag(id){
   if(t.status==='found') btn('Arrange safe handover',()=>{t.status='handover';save();render();openTag(id);toast('Handover arranged — public place only');},true);
   if(t.status==='handover') btn('Confirm item returned & release reward',async()=>{await payout(t);t.status='rewarded';save();render();openTag(id);toast('Returned! Finder rewarded in Pi 🎉 (demo simulated outside Pi Browser)');},true);
   if(!['rewarded','revoked'].includes(t.status)) btn('Revoke tag',()=>{t.status='revoked';save();render();openTag(id);toast('Tag revoked');});
+  if(L.canDeleteLocalTag(t,user?.username)) btn('Delete local tag',()=>{
+    if(!confirm(`Delete tag ${t.code} from this device? Its QR will no longer be managed here. This does not refund or cancel any Pi payment already made.`)) return;
+    tags=tags.filter(x=>x.id!==id); save(); render(); $('#detailDialog').close(); toast('Tag deleted from this device.');
+  });
+  else if(/^t-/.test(t.id) && ['active','found','handover'].includes(t.status)){const note=document.createElement('p');note.className='muted';note.textContent='To delete this local tag, pause or revoke it first.';a.appendChild(note);}
   $('#detailDialog').showModal();
 }
 $('#closeDetail').onclick=()=>$('#detailDialog').close();
@@ -158,7 +163,7 @@ form.addEventListener('submit',async e=>{
   t.id='t-'+Date.now(); t.code=L.makeTagCode(); t.status='active'; t.demo=!window.Pi; t.created=new Date().toISOString().slice(0,10);
   const funded=await fundReward(t);
   if(!funded){$('#formMsg').textContent='Funding not completed — tag not created.';return;}
-  t.demo=!window.Pi;
+  t.demo=!window.Pi; t.owner=user?.username||null;
   tags.unshift(t); save(); render(); form.reset(); fundingNote();
   $('#formMsg').textContent=`Tag ${t.code} created 🎉 Print the QR below and attach it.`;
   toast('Tag created ◎ Print & attach');

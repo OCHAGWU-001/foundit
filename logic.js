@@ -45,6 +45,13 @@
   // tag lifecycle: active -> found -> handover -> returned -> rewarded ; active<->paused ; any->revoked
   const TRANSITIONS={active:['found','paused','revoked'],paused:['active','revoked'],found:['handover','active','revoked'],handover:['returned','found'],returned:['rewarded'],rewarded:[],revoked:[]};
   function canTransition(from,to){return (TRANSITIONS[from]||[]).includes(to);}
+  // Local deletion is only for a locally created tag that is paused/revoked.
+  // Active/found/handover/rewarded tags stay, so a live QR/escrow is not orphaned.
+  function canDeleteLocalTag(t, username){
+    if(!t || !/^t-/.test(String(t.id||'')) || !['paused','revoked'].includes(t.status)) return false;
+    if(t.owner && username && t.owner!==username) return false;
+    return true;
+  }
   function publicTagView(tag){ // what a finder may see — no personal data ever
     return {code:tag.code,itemType:tag.itemType,status:tag.status,reward:tag.reward,
       message:'You found a tagged item. Message the owner privately — their name and contact details stay hidden.'};
@@ -55,5 +62,5 @@
     const h=String(hostname||'').toLowerCase();
     return h==='localhost'||h==='127.0.0.1'||h.includes('sandbox')||h.includes('staging')||new URLSearchParams(search||'').has('sandbox');
   }
-  return {isSandboxHost,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,publicTagView};
+  return {isSandboxHost,ITEM_TYPES,FEE_RATE,makeTagCode,normaliseCode,isValidCode,screenMessage,validateTag,validateFoundReport,fundingAmount,canTransition,canDeleteLocalTag,publicTagView};
 });
