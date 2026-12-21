@@ -248,8 +248,17 @@ function makePayoutHandler(config, depsOverride) {
       const result = await serialized(() => executePayout({
         config, deps, input: { itemId: String(itemId), amount, uid: String(uid), idempotencyKey, kind },
       }));
+      await require('./_admin').emitAdminAlert('payout_sent', {
+        app: config.app, amount, paymentId: result.paymentId,
+        code: 'payout_sent', network: result.network, kind,
+      }, (depsOverride && depsOverride.alertDeps) || { env }).catch(() => {});
       return json(res, 200, result);
     } catch (e) {
+      await require('./_admin').emitAdminAlert('payout_pending', {
+        app: config.app, amount, paymentId: (e.extra && e.extra.paymentId) || null,
+        code: e.code || 'payout_failed',
+        network: (e.extra && e.extra.network) || null, kind,
+      }, (depsOverride && depsOverride.alertDeps) || { env }).catch(() => {});
       return json(res, e.status || 500, Object.assign(
         { error: e.message, code: e.code || 'payout_failed', payoutSent: false }, e.extra || {}));
     }
