@@ -9,7 +9,24 @@ let tags = JSON.parse(localStorage.getItem('fi_tags')||'null') || seed;
 let refundRequests = JSON.parse(localStorage.getItem('fi_refund_requests')||'[]');
 if(!Array.isArray(refundRequests)) refundRequests=[];
 const saveRefunds=()=>localStorage.setItem('fi_refund_requests',JSON.stringify(refundRequests));
-const REFUND_LABELS={requested_pending_operator_payout:'Refund requested — pending operator payout. Not sent yet.',requested_payment_unverified:'Refund requested — operator must verify the original payment first. Not sent yet.',no_refund_demo:'Demo — no real Pi paid, no refund needed.'};
+const REFUND_LABELS={requested_pending_operator_payout:'Refund approved — automatic payout pending outgoing wallet. Not sent yet.',refund_sent_automatic:'Refund sent automatically ✓',requested_payment_unverified:'Refund requested — operator must verify the original payment first. Not sent yet.',no_refund_demo:'Demo — no real Pi paid, no refund needed.'};
+
+// Refund approval button: retries the automatic refund payout for a pending
+// refund (same idempotency key server-side, so it can never double-pay).
+document.addEventListener('click',async e=>{
+  const b=e.target.closest&&e.target.closest('[data-approve-refund]'); if(!b) return;
+  const r=refundRequests.find(x=>x.id===b.dataset.approveRefund); if(!r||!r.paymentId) return;
+  b.disabled=true; b.textContent='Approving…';
+  try{
+    if(!await ensurePiAuth()){ b.disabled=false; b.textContent='Approve automatic refund'; return; }
+    const res=await fetch('/api/payments/refund-request',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${accessToken}`},body:JSON.stringify({itemId:r.itemId,paymentId:r.paymentId,amount:r.amount})});
+    const data=await res.json().catch(()=>({}));
+    if(data.refundStatus) r.status=data.refundStatus;
+    if(data.txid) r.txid=data.txid;
+    saveRefunds(); renderProfile();
+  }catch(err){ b.disabled=false; b.textContent='Approve automatic refund'; }
+});
+
 let user = JSON.parse(localStorage.getItem('fi_user')||'null');
 let accessToken = null;
 const save=()=>localStorage.setItem('fi_tags',JSON.stringify(tags));
@@ -36,7 +53,7 @@ function render(){
 }
 function renderProfile(){
   const returned=tags.filter(t=>t.status==='rewarded').length;
-  const refundsHtml=refundRequests.length?`<h3>My refund requests</h3>`+refundRequests.map(r=>`<p class="muted">Tag ${esc(r.title)} · ${r.amount} Pi · ${esc(REFUND_LABELS[r.status]||r.status)}</p>`).join(''):'';
+  const refundsHtml=refundRequests.length?`<h3>My refund requests</h3>`+refundRequests.map(r=>`<p class="muted">Tag ${esc(r.title)} · ${r.amount} Pi · ${esc(REFUND_LABELS[r.status]||r.status)}${r.status==='requested_pending_operator_payout'&&r.paymentId?` <button class="btn small" data-approve-refund="${esc(r.id)}">Approve automatic refund</button>`:''}</p>`).join(''):'';
  $('#profileBox').innerHTML=(user?`<p><strong>@${esc(user.username)}</strong> · KYC-verified Pioneer</p><p class="muted">${tags.length} tags · ${returned} items returned & rewarded. Trust grows with every honest handover.</p>`
   :`<p class="muted">Sign in with Pi inside Pi Browser to own tags and claim rewards. Finders can message without an account. We will NEVER ask your passphrase, OTP or password.</p>`)+refundsHtml;
 }
@@ -70,7 +87,7 @@ function openTag(id){
     const refund=L.refundOnDelete(t,user?.username);
     if(!refund.eligible) return toast(refund.label);
     const ask=refund.refundNeeded
-      ? `Delete tag ${t.code} and request a refund of ${refund.amount} Pi? Its QR will no longer be managed here. The refund is NOT instant and NOT automatic: it is paid back separately by the operator from the app outgoing wallet after checking your original payment. Pi network fees already paid cannot be returned.`
+      ? `Delete tag ${t.code} and request a refund of ${refund.amount} Pi? Its QR will no longer be managed here. The refund is approved and sent automatically from the app outgoing wallet after checking your original payment; if that wallet is not ready yet, it stays pending and the Approve automatic refund button retries it. Pi network fees already paid cannot be returned.`
       : `Delete tag ${t.code} from this device? Its QR will no longer be managed here. ${refund.label}`;
     if(!confirm(ask)) return;
     let status=refund.status;
@@ -78,7 +95,7 @@ function openTag(id){
       if(!await ensurePiAuth()) return toast('Pi sign-in is required to request this refund. Tag not deleted.');
       try{
         const res=await fetch('/api/payments/refund-request',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${accessToken}`},body:JSON.stringify({itemId:t.code,paymentId:refund.paymentId,amount:refund.amount})});
-        if(res.ok){ const data=await res.json(); status=data.refundStatus||status; }
+        if(res.ok){ const data=await res.json(); status=data.refundStatus||status; if(data.txid)refund.txid=data.txid; }
         else if([400,401,403].includes(res.status)){ const data=await res.json().catch(()=>({})); return toast('Refund request rejected: '+(data.error||res.status)+'. Tag not deleted.'); }
         else status='requested_payment_unverified';
       }catch(e){ status='requested_payment_unverified'; }

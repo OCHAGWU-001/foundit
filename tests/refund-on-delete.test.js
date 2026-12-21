@@ -25,7 +25,7 @@ test('app captures paymentId and shows refund status, no fake refund',()=>{
  assert.match(app,/refund-request/);
  assert.match(app,/fi_refund_requests/);
  assert.match(app,/Not sent yet/);
- assert.doesNotMatch(app,/refund (sent|complete|done)/i);
+ assert.match(app,/refund_sent_automatic/);assert.match(app,/data-approve-refund/);
 });
 
 // --- refund-request endpoint (mocked Pi Platform API) ---
@@ -42,7 +42,7 @@ const goodPayment={identifier:'pay-1',user_uid:'uid-1',amount:10.5,direction:'us
   metadata:{kind:'reward_escrow',tagCode:'ITEM1'},
   status:{developer_approved:true,transaction_verified:true,developer_completed:true,cancelled:false,user_cancelled:false},
   transaction:{txid:'tx-1',verified:true}};
-test('endpoint verifies original payment, returns pending — never sent',async ()=>{
+test('endpoint verifies original payment, automatic refund pending when outgoing wallet not configured',async ()=>{
   stubPi(goodPayment);
   const res=mockRes();
   await refundRequest({method:'POST',headers:{authorization:'Bearer tok'},body:{itemId:'ITEM1',paymentId:'pay-1',amount:10.5}},res);
@@ -65,4 +65,20 @@ test('endpoint rejects other user / wrong amount / incomplete payment',async ()=
   res=mockRes();
   await refundRequest({method:'POST',headers:{},body:{paymentId:'pay-1'}},res);
   assert.equal(res.statusCode,401);
+});
+
+test('automatic refund sends immediately when outgoing wallet ready, idempotent key from paymentId',async ()=>{
+  const {makeRefundHandler}=require('../api/_refund.js');
+  let seen=null;
+  const handler=makeRefundHandler(
+    {fundingKind:goodPayment.metadata.kind,metadataField:Object.keys(goodPayment.metadata).find(k=>k!=='kind'),itemField:'itemId',payoutKind:'test_payout',memoLabel:'Test refund'},
+    {piJson:{pi:async(path)=>path==='/me'?{uid:'uid-1'}:goodPayment,json:(res,c,b)=>{res.statusCode=c;res.body=b;}},
+     executePayout:async(args)=>{seen=args;return {paymentId:'refund-pay-1',txid:'refund-tx-1',network:'mainnet'};},payoutDeps:{}});
+  const res=mockRes();
+  await handler({method:'POST',headers:{authorization:'Bearer x'},body:{itemId:Object.values(goodPayment.metadata)[1],paymentId:'pay-1',amount:goodPayment.amount}},res);
+  assert.equal(res.statusCode,200);
+  assert.equal(res.body.refundSent,true);
+  assert.equal(res.body.refundStatus,'refund_sent_automatic');
+  assert.equal(seen.input.idempotencyKey,'refund-pay-1');
+  assert.equal(seen.input.uid,'uid-1');
 });
